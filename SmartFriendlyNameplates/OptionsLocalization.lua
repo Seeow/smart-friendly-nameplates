@@ -25,6 +25,9 @@ local english = {
     UI_NAME_SIZE = "Name-only font size",
     UI_REQUIRES_NAME_SIZE = "Takes effect when filtering and custom name-only font size are enabled.",
     STATUS_NAME_SIZE = "Custom name-only font size: %s; size: %d.",
+    UI_NAME_OFFSET = "Name height",
+    UI_NAME_OFFSET_DESC = "Move the name up or down while the health bar is hidden. 0 uses the original position.",
+    UI_REQUIRES_NAME_OFFSET = "Takes effect when filtering is enabled.",
     UI_MINION_TITLE = "Show title below name-only minions",
     UI_MINION_TITLE_DESC = "Show the localized title, such as the owner's pet, below a minion's name when available. Requires friendly minion filtering and a hidden health bar. Disabled by default.",
     UI_REQUIRES_MINIONS = "Takes effect when friendly player minion filtering is enabled.",
@@ -66,6 +69,9 @@ local english = {
 
 local translations = {
     frFR = {
+        UI_NAME_OFFSET = "Hauteur du nom",
+        UI_NAME_OFFSET_DESC = "Monte ou descend le nom lorsque la barre de vie est masquée. À 0, le nom garde sa position d’origine.",
+        UI_REQUIRES_NAME_OFFSET = "S’applique lorsque le filtrage est activé.",
         UI_SECTION_DISTANCE = "Portée des plaques expérimentale",
         UI_DISTANCE_HELP = "Tester des valeurs de 1 à 45. Ces réglages du jeu concernent les plaques amicales et ennemies, avec barre ou nom seul, indépendamment des profils et du filtre de l’addon. Rien ne change avant de déplacer un curseur. Le jeu les enregistre par personnage ; vous pouvez restaurer les valeurs initiales ici, même après /reload. Testez une unité qui n’est pas votre cible actuelle.",
         UI_DISTANCE_ALL = "Portée générale des plaques",
@@ -129,6 +135,9 @@ local translations = {
         UI_METRICS_RESET = "Réinitialiser les compteurs",
     },
     deDE = {
+        UI_NAME_OFFSET = "Namenshöhe",
+        UI_NAME_OFFSET_DESC = "Verschiebt den Namen nach oben oder unten, wenn der Lebensbalken ausgeblendet ist. 0 verwendet die ursprüngliche Position.",
+        UI_REQUIRES_NAME_OFFSET = "Wirkt bei aktivierter Filterung.",
         UI_SHOW_LEVEL = "Stufe neben dem Namen anzeigen",
         UI_SHOW_LEVEL_DESC = "Zeigt die verfügbare Stufe befreundeter Spieler und einbezogener NSCs bei ausgeblendeten Lebensbalken an.",
         UI_LEVEL_SIZE = "Schriftgröße der Stufe",
@@ -162,6 +171,9 @@ local translations = {
         UI_METRICS_VALUES = "Aktualisierungen: %d; Alpha-Schreibvorgänge: %d; Farben: %d; Untertitel: %d; Tooltip-Abfragen: %d; Besitzerprüfungen: %d.", UI_METRICS_REFRESH = "Zähler aktualisieren", UI_METRICS_RESET = "Zähler zurücksetzen",
     },
     esES = {
+        UI_NAME_OFFSET = "Altura del nombre",
+        UI_NAME_OFFSET_DESC = "Sube o baja el nombre cuando la barra de salud está oculta. Con 0 se usa la posición original.",
+        UI_REQUIRES_NAME_OFFSET = "Se aplica cuando el filtro está activado.",
         UI_SHOW_LEVEL = "Mostrar el nivel junto al nombre",
         UI_SHOW_LEVEL_DESC = "Muestra el nivel de los jugadores amistosos y los PNJ incluidos cuando sus barras de salud están ocultas y el nivel está disponible.",
         UI_LEVEL_SIZE = "Tamaño de fuente del nivel",
@@ -185,6 +197,9 @@ local translations = {
         UI_REPAIR = "Reintentar", UI_REPORT = "Informe copiable", UI_REPORT_HELP = "Pulsa Ctrl+C para copiar el informe seleccionado y pégalo en tu informe de error. Escape cierra esta ventana.", UI_METRICS = "Contar operaciones para comprobar el rendimiento", UI_METRICS_DESC = "Contadores opcionales de esta sesión. Compara la misma escena antes y después de los cambios; no miden FPS ni tiempo de CPU. Actualiza o copia un informe para consultarlos.", UI_METRICS_VALUES = "Actualizaciones: %d; escrituras de alfa: %d; de color: %d; de subtítulos: %d; lecturas de tooltip: %d; comprobaciones de dueño: %d.", UI_METRICS_REFRESH = "Actualizar contadores", UI_METRICS_RESET = "Reiniciar contadores",
     },
     itIT = {
+        UI_NAME_OFFSET = "Altezza del nome",
+        UI_NAME_OFFSET_DESC = "Sposta il nome in alto o in basso quando la barra della salute è nascosta. 0 usa la posizione originale.",
+        UI_REQUIRES_NAME_OFFSET = "Si applica quando il filtro è attivo.",
         UI_SHOW_LEVEL = "Mostra il livello accanto al nome",
         UI_SHOW_LEVEL_DESC = "Mostra il livello disponibile dei giocatori alleati e dei PNG inclusi quando le loro barre della salute sono nascoste.",
         UI_LEVEL_SIZE = "Dimensione del carattere del livello",
@@ -206,6 +221,9 @@ local translations = {
         UI_REPAIR = "Riprova", UI_REPORT = "Rapporto copiabile", UI_REPORT_HELP = "Premi Ctrl+C per copiare il rapporto selezionato e incollalo nella segnalazione. Esc chiude questa finestra.", UI_METRICS = "Conta le operazioni per i controlli delle prestazioni", UI_METRICS_DESC = "Contatori facoltativi per questa sessione. Confronta la stessa scena prima e dopo le modifiche; non misurano FPS né tempo CPU. Aggiorna o copia un rapporto per consultarli.", UI_METRICS_VALUES = "Aggiornamenti: %d; scritture alfa: %d; colore: %d; sottotitoli: %d; letture tooltip: %d; verifiche proprietario: %d.", UI_METRICS_REFRESH = "Aggiorna contatori", UI_METRICS_RESET = "Azzera contatori",
     },
     ptBR = {
+        UI_NAME_OFFSET = "Altura do nome",
+        UI_NAME_OFFSET_DESC = "Move o nome para cima ou para baixo quando a barra de vida está oculta. 0 usa a posição original.",
+        UI_REQUIRES_NAME_OFFSET = "Tem efeito quando o filtro está ativado.",
         UI_SHOW_LEVEL = "Mostrar nível ao lado do nome",
         UI_SHOW_LEVEL_DESC = "Exibe o nível disponível de jogadores aliados e PNJs incluídos quando as barras de vida estão ocultas.",
         UI_LEVEL_SIZE = "Tamanho da fonte do nível",
@@ -227,6 +245,9 @@ local translations = {
         UI_REPAIR = "Tentar novamente", UI_REPORT = "Relatório copiável", UI_REPORT_HELP = "Pressione Ctrl+C para copiar o relatório selecionado e cole-o no relato do erro. Esc fecha esta janela.", UI_METRICS = "Contar operações para verificar desempenho", UI_METRICS_DESC = "Contadores opcionais desta sessão. Compare a mesma cena antes e depois das mudanças; eles não medem FPS nem tempo de CPU. Atualize ou copie um relatório para consultá-los.", UI_METRICS_VALUES = "Atualizações: %d; gravações de alfa: %d; de cor: %d; de legenda: %d; leituras de tooltip: %d; verificações de dono: %d.", UI_METRICS_REFRESH = "Atualizar contadores", UI_METRICS_RESET = "Zerar contadores",
     },
     ruRU = {
+        UI_NAME_OFFSET = "Высота имени",
+        UI_NAME_OFFSET_DESC = "Сдвигает имя вверх или вниз, когда полоса здоровья скрыта. При 0 используется исходная позиция.",
+        UI_REQUIRES_NAME_OFFSET = "Действует при включённой фильтрации.",
         UI_SHOW_LEVEL = "Показывать уровень рядом с именем",
         UI_SHOW_LEVEL_DESC = "Показывает доступный уровень дружественных игроков и включённых НИП, когда их полосы здоровья скрыты.",
         UI_LEVEL_SIZE = "Размер шрифта уровня",
@@ -248,6 +269,9 @@ local translations = {
         UI_REPAIR = "Повторить", UI_REPORT = "Отчёт для копирования", UI_REPORT_HELP = "Нажмите Ctrl+C, чтобы скопировать выделенный отчёт, и вставьте его в сообщение об ошибке. Escape закрывает окно.", UI_METRICS = "Считать операции для проверки производительности", UI_METRICS_DESC = "Необязательные счётчики на эту сессию. Сравнивайте одну сцену до и после изменений; счётчики не измеряют FPS или время ЦП. Обновите или скопируйте отчёт для просмотра.", UI_METRICS_VALUES = "Обновления: %d; записи альфа: %d; цвета: %d; подписей: %d; чтения подсказок: %d; проверки владельца: %d.", UI_METRICS_REFRESH = "Обновить счётчики", UI_METRICS_RESET = "Сбросить счётчики",
     },
     koKR = {
+        UI_NAME_OFFSET = "이름 높이",
+        UI_NAME_OFFSET_DESC = "생명력 바가 숨겨져 있을 때 이름을 위아래로 이동합니다. 0은 원래 위치입니다.",
+        UI_REQUIRES_NAME_OFFSET = "필터링을 켜면 적용됩니다.",
         UI_SHOW_LEVEL = "이름 옆에 레벨 표시",
         UI_SHOW_LEVEL_DESC = "생명력 막대가 숨겨진 아군 플레이어와 포함된 NPC의 레벨을 확인할 수 있을 때 표시합니다.",
         UI_LEVEL_SIZE = "레벨 글꼴 크기",
@@ -269,6 +293,9 @@ local translations = {
         UI_REPAIR = "다시 시도", UI_REPORT = "복사 가능한 보고서", UI_REPORT_HELP = "Ctrl+C를 눌러 선택한 보고서를 복사한 뒤 오류 제보에 붙여 넣으세요. Esc를 누르면 창이 닫힙니다.", UI_METRICS = "성능 확인용 작업 수 계산", UI_METRICS_DESC = "이번 세션에만 적용되는 선택적 카운터입니다. 변경 전후 같은 장면을 비교하세요. FPS나 CPU 시간은 측정하지 않습니다. 새로 고치거나 보고서를 복사해 확인하세요.", UI_METRICS_VALUES = "갱신: %d; 알파 쓰기: %d; 색상 쓰기: %d; 부제 쓰기: %d; 툴팁 읽기: %d; 소유자 확인: %d.", UI_METRICS_REFRESH = "카운터 새로 고침", UI_METRICS_RESET = "카운터 초기화",
     },
     zhCN = {
+        UI_NAME_OFFSET = "姓名高度",
+        UI_NAME_OFFSET_DESC = "在血条隐藏时上下移动姓名。0 表示原始位置。",
+        UI_REQUIRES_NAME_OFFSET = "开启过滤后生效。",
         UI_SHOW_LEVEL = "在姓名旁显示等级",
         UI_SHOW_LEVEL_DESC = "友方玩家和已包含的NPC隐藏血条时，显示可用的等级。",
         UI_LEVEL_SIZE = "等级字体大小",
@@ -290,6 +317,9 @@ local translations = {
         UI_REPAIR = "重试设置", UI_REPORT = "可复制报告", UI_REPORT_HELP = "按Ctrl+C复制所选报告，然后粘贴到问题反馈中。按Esc关闭窗口。", UI_METRICS = "统计操作以检查性能", UI_METRICS_DESC = "本次会话的可选计数器。请对比更改前后的同一场景；计数器不测量帧率或CPU时间。刷新或复制报告以查看。", UI_METRICS_VALUES = "更新：%d；透明度写入：%d；颜色写入：%d；副标题写入：%d；提示读取：%d；主人检查：%d。", UI_METRICS_REFRESH = "刷新计数器", UI_METRICS_RESET = "重置计数器",
     },
     zhTW = {
+        UI_NAME_OFFSET = "姓名高度",
+        UI_NAME_OFFSET_DESC = "在生命條隱藏時上下移動姓名。0 表示原始位置。",
+        UI_REQUIRES_NAME_OFFSET = "開啟篩選後生效。",
         UI_SHOW_LEVEL = "在姓名旁顯示等級",
         UI_SHOW_LEVEL_DESC = "友方玩家和已包含的NPC隱藏生命條時，顯示可用的等級。",
         UI_LEVEL_SIZE = "等級字型大小",

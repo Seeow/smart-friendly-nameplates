@@ -127,6 +127,9 @@ it. The general Restore defaults button is at the top of the panel.
   steps of 1 from 8 to 32 (default 12). Applies to filtered players, minions and
   NPCs, independently of class colours and subtitles. Disabled by default;
   full health bars keep the game's native name size.
+- **Name height** moves name-only text up or down in steps of 1 from −30 to
+  +30 (default 0). Subtitles and level labels follow the name. When the
+  health bar appears, the name returns to its native position.
 - **Subtitle appearance**: choose font size (8–24, default 12), gap below the
   name (0–12, default 2), colour using the game's native colour picker, and
   whether to wrap the text in `<…>` (on by default). Click the colour swatch
@@ -260,10 +263,10 @@ option change or world entry can also reapply the settings it requires.
 - Name colours are reapplied immediately after Blizzard updates names, including
   when hovering players or NPCs, so the periodic check does not cause a colour flash.
 - Name-only text stays centered with every nameplate style, including Large and
-  Block, while preserving its native vertical position. Names use their natural
-  text width instead of being truncated to the hidden health bar's width. Full
-  health bars restore the native name anchors, alignment, explicit width and
-  truncation.
+  Block. The height slider uses the native position of the current style as its
+  starting point. Names use their natural text width instead of being truncated
+  to the hidden health bar's width. Full health bars restore the native name
+  anchors, alignment, explicit width and truncation.
 - If native anchors cannot be read, supported styles use their public native
   configuration for centering and restoration, including names above health
   bars. Unknown layouts or above-bar layouts that reserve space for a level

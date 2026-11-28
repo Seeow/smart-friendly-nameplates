@@ -24,6 +24,7 @@ local DEFAULTS = {
     npcShowTarget = false,
     customNameSize = false,
     nameSize = 12,
+    nameOffset = 0,
     subtitleSize = 12,
     subtitleOffset = 2,
     subtitleRed = 0.7,
@@ -32,7 +33,8 @@ local DEFAULTS = {
     subtitleBrackets = true,
 }
 addon.DEFAULTS = DEFAULTS
-local RANGES = { nameSize = { 8, 32 }, levelSize = { 8, 32 }, subtitleSize = { 8, 24 }, subtitleOffset = { 0, 12 },
+local RANGES = { nameSize = { 8, 32 }, nameOffset = { -30, 30 }, levelSize = { 8, 32 },
+    subtitleSize = { 8, 24 }, subtitleOffset = { 0, 12 },
     subtitleRed = { 0, 1 }, subtitleGreen = { 0, 1 }, subtitleBlue = { 0, 1 } }
 local SELECTION_RULES = { { "showTarget", "target" }, { "showFocus", "focus" }, { "showMouseover", "mouseover" } }
 local PREFIX = "|cff66ccffSmart Friendly Nameplates:|r "
@@ -363,21 +365,26 @@ local function CenterName(frame)
     -- A post-hook improves responsiveness, but failure to hook must not disable
     -- centering. Polling also detects native changes outside UpdateAnchors.
     InstallLayoutHook(frame)
-    local before = NameLayout(frame.name)
-    local fallback = not before
+    local offset = db.nameOffset
+    local current = NameLayout(frame.name)
+    local before = current
     local saved = nameLayouts[frame]
     if saved then
-        if before and SameLayout(before, saved.applied) then return end
-        if before then
-            -- FontObject updates may reset only justification. Do not save our
-            -- own centered anchors as the native full-bar layout in that case.
-            if SamePoints(before.points, saved.applied.points) then before.points = saved.before.points end
-            if before.justify == saved.applied.justify then before.justify = saved.before.justify end
+        local unchanged = saved.offset == offset and centerStatus[frame] ~= "layout-unavailable"
+        if current and unchanged and SameLayout(current, saved.applied) then return end
+        if current then
+            -- Rebuild from native anchors when the slider moves or Blizzard
+            -- resets only the text justification.
+            before = {
+                points = SamePoints(current.points, saved.applied.points) and saved.before.points or current.points,
+                justify = current.justify == saved.applied.justify and saved.before.justify or current.justify,
+            }
         else
             local native = NativeNameLayout(frame)
             if not native then
-                if not saved.fallback then centerStatus[frame] = "layout-unavailable"; return end
-            elseif saved.fallback and SameLayout(native, saved.before)
+                centerStatus[frame] = "layout-unavailable"
+                return
+            elseif saved.fallback and unchanged and SameLayout(native, saved.before)
                 and Read(frame.name.GetJustifyH, frame.name) == "CENTER" then
                 local count = Read(frame.name.GetNumPoints, frame.name)
                 if count == #saved.applied.points or (count == nil and layoutHooks[frame]) then return end
@@ -386,7 +393,7 @@ local function CenterName(frame)
                 before = native
             end
         end
-        nameLayouts[frame] = nil -- The native layout has superseded our last write.
+        nameLayouts[frame] = nil
     end
     before = before or NativeNameLayout(frame)
     if not before then centerStatus[frame] = "layout-unavailable"; return end
@@ -396,33 +403,22 @@ local function CenterName(frame)
         if point[2] == container then first = point; break end
     end
     if not first then centerStatus[frame] = "no-container-anchor"; return end
-    -- Preserve native vertical placement. One horizontal anchor lets Blizzard's
-    -- non-wrapping FontString use its natural text width, without truncating it
-    -- to the hidden health bar or reserving space for health text.
+    -- One horizontal anchor keeps the text at its natural width. Measure the
+    -- vertical offset from the native anchor for the current nameplate style.
     local vertical = first[1]:match("TOP") or first[1]:match("BOTTOM") or ""
     local relativeVertical = first[3]:match("TOP") or first[3]:match("BOTTOM") or ""
-    -- A single centered anchor already allows natural text width. Keep it,
-    -- while still watching for subsequent style changes.
-    if not fallback and #before.points == 1 and before.justify == "CENTER" and first[4] == 0
-        and first[1] == vertical and first[3] == relativeVertical then
-        nameLayouts[frame] = { name = frame.name, before = before, applied = before }
-        centerStatus[frame] = "native-centered"
-        return
-    end
     local centered = { justify = "CENTER", points = {
         { vertical ~= "" and vertical or "CENTER", container,
-            relativeVertical ~= "" and relativeVertical or "CENTER", 0, first[5] },
+            relativeVertical ~= "" and relativeVertical or "CENTER", 0, first[5] + offset },
     } }
-    if not fallback and SameLayout(before, centered) then
-        nameLayouts[frame] = { name = frame.name, before = before, applied = before }
-        centerStatus[frame] = "native-centered"
-        return
-    end
-    saved = { name = frame.name, before = before, fallback = fallback }
+    saved = { name = frame.name, before = before, fallback = not current, offset = offset }
     nameLayouts[frame] = saved
-    SetNameLayout(frame.name, centered)
+    if not current or not SameLayout(current, centered) then
+        SetNameLayout(frame.name, centered)
+    end
     saved.applied = centered
-    centerStatus[frame] = fallback and "centered-from-style" or "centered"
+    centerStatus[frame] = not current and "centered-from-style"
+        or (SameLayout(before, centered) and "native-centered" or "centered")
 end
 
 -- NPCs must be positively distinguished from player minions. Unknown identity
