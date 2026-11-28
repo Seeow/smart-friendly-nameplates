@@ -2419,6 +2419,91 @@ local function MinionTooltip(title, colorblind)
     return tooltip
 end
 
+test("name height moves an NPC's name-only layout and restores it for the target bar", function()
+    local ctx = Context(nil, { locale = "frFR" })
+    local L = ctx.addon.L
+    ctx.addon.SetOption("includeNPCs", true)
+    ctx.addon.SetOption("npcShowTarget", true)
+    ctx.addon.SetOption("showLevel", true)
+    local _, frame = ctx:unit("nameplate1", { player = false, level = 29, tooltip = NPCTooltip("Weaponsmith") })
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    local slider = ctx:slider(L.UI_NAME_OFFSET)
+    equal(slider.minimum, -30)
+    equal(slider.maximum, 30)
+    equal(slider.value, 0)
+    equal(frame.name.points[1][5], 2)
+    slider:SetValue(-30)
+    equal(frame.name.points[1][5], -28)
+    equal(#frame.extraRegions, 2)
+    for _, label in ipairs(frame.extraRegions) do
+        equal(label.point[2], frame.name)
+        equal(label.shown, true)
+    end
+    slider:SetValue(30)
+    equal(frame.name.points[1][5], 32, "recompute from native position")
+    ctx:nativeLayout(frame, "CastFocus")
+    equal(frame.name.points[1][5], 33, "track the new native position")
+    ctx.target = "nameplate1"
+    ctx:emit("PLAYER_TARGET_CHANGED")
+    equal(BarVisible(frame), 1)
+    equal(frame.name.points[1][5], 3)
+    equal(frame.name.points[1][1], "BOTTOMLEFT")
+    equal(frame.name:GetJustifyH(), "LEFT")
+    ctx.target = nil
+    ctx:emit("PLAYER_TARGET_CHANGED")
+    equal(BarVisible(frame), 0)
+    equal(frame.name.points[1][5], 33)
+    local reload = Context(ctx)
+    equal(reload.addon.GetOptions().nameOffset, 30)
+    ctx.addon.RestoreDefaults()
+    equal(slider.value, 0)
+    equal(frame.name.points[1][5], 3)
+end)
+
+test("changing and clearing name height under unreadable anchors uses the native style", function()
+    local ctx = Context()
+    local _, frame = ctx:unit("nameplate1")
+    ctx:nativeLayout(frame, "Large")
+    frame.name.GetPoint = function() error("restricted geometry") end
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    ctx.addon.SetOption("nameOffset", 12)
+    equal(frame.name.points[1][5], 12)
+    local writes = frame.name.geometryWrites
+    ctx:tick()
+    equal(frame.name.geometryWrites, writes, "unchanged height does not rewrite anchors")
+    ctx.addon.SetOption("nameOffset", 0)
+    equal(frame.name.points[1][5], 0)
+    ctx.addon.SetOption("nameOffset", -12)
+    ctx:nativeLayout(frame, "CastFocus")
+    equal(frame.name.points[1][5], -9)
+    ctx:command("off")
+    equal(frame.name.points[1][5], 3)
+    equal(frame.name.points[1][1], "BOTTOMLEFT")
+end)
+
+test("zero restores an already centered native layout after a vertical offset", function()
+    for _, temporarilyUnreadable in ipairs({ false, true }) do
+        local ctx = Context()
+        local _, frame = ctx:unit("nameplate1")
+        ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+        local slider = ctx:slider(ctx.addon.L.UI_NAME_OFFSET)
+        slider:SetValue(12)
+        equal(frame.name.points[1][5], 14)
+        if temporarilyUnreadable then
+            local getPoint = frame.name.GetPoint
+            frame.name.GetPoint = function() error("restricted geometry") end
+            ctx:tick()
+            frame.name.GetPoint = getPoint
+        end
+        slider:SetValue(0)
+        equal(frame.name.points[1][5], 2)
+        ctx:tick()
+        equal(frame.name.points[1][5], 2)
+        ctx:command("off")
+        equal(frame.name.points[1][5], 2)
+    end
+end)
+
 test("gold player levels follow the name across styles independently of the guild subtitle", function()
     local ctx = Context()
     local L = ctx.addon.L
@@ -3687,6 +3772,7 @@ test("numeric preferences reject invalid values and repair malformed saved data"
     local ctx = Context()
     for key, values in pairs({
         nameSize = { 7, 33, false, "18", 0 / 0, math.huge },
+        nameOffset = { -31, 31, false, "10", 0 / 0, math.huge },
         subtitleSize = { 7, 25, false, "18", 0 / 0, math.huge },
         subtitleOffset = { -1, 13, false, "4" },
         subtitleRed = { -0.1, 1.1, "0.5" },
@@ -3698,11 +3784,12 @@ test("numeric preferences reject invalid values and repair malformed saved data"
         end
     end
     local reload = Context({ env = { SmartFriendlyNameplatesDB = {
-        nameSize = 0 / 0,
+        nameSize = 0 / 0, nameOffset = -31,
         subtitleSize = -100, subtitleOffset = math.huge, subtitleBlue = 0 / 0,
     } } })
     equal(reload.addon.GetOptions().subtitleSize, 12)
     equal(reload.addon.GetOptions().nameSize, 12)
+    equal(reload.addon.GetOptions().nameOffset, 0)
     equal(reload.addon.GetOptions().subtitleOffset, 2)
     equal(reload.addon.GetOptions().subtitleBlue, 0.7)
 end)

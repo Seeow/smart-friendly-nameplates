@@ -489,6 +489,8 @@ function addon.RegisterOptions()
     local function CustomNameSize(options) return options.enabled and options.customNameSize end
     Slider("nameSize", L.UI_NAME_SIZE, 8, 32, 1, CustomNameSize,
         L.UI_CUSTOM_NAME_SIZE_DESC, L.UI_REQUIRES_NAME_SIZE)
+    Slider("nameOffset", L.UI_NAME_OFFSET, -30, 30, 1, function(options) return options.enabled end,
+        L.UI_NAME_OFFSET_DESC, L.UI_REQUIRES_NAME_OFFSET)
     Checkbox("classColorsOnly", L.UI_COLORS, L.UI_COLORS_DESC)
     Checkbox("showLevel", L.UI_SHOW_LEVEL, L.UI_SHOW_LEVEL_DESC)
     local function Levels(options) return options.enabled and options.showLevel end
