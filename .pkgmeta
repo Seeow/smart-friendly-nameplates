@@ -16,7 +16,8 @@ ignore:
   - dist
   - node_modules
   - CHANGELOG.md
+  - CURSEFORGE_CHANGELOG.md
 
 manual-changelog:
-  filename: CHANGELOG.md
+  filename: CURSEFORGE_CHANGELOG.md
   markup-type: markdown

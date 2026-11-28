@@ -9,6 +9,9 @@ Follow [docs/RELEASING.md](docs/RELEASING.md) for the full workflow.
 - Prepare versions only on `main`, after the relevant PRs have merged. A release
   can include several PRs. Only then update the TOC and Lua versions and move
   the accumulated `Unreleased` entries into the new version's changelog section.
+- At release preparation, replace `CURSEFORGE_CHANGELOG.md` with the version
+  heading and short notes about what players will notice. Keep the full
+  history in `CHANGELOG.md`.
 - Keep issues open through implementation and PR merge. Use `Related to #N`
   or `Refs #N` in PR descriptions and commit messages; avoid closing keywords
   such as `Fixes`, `Closes` and `Resolves`, or links that auto-close on merge.

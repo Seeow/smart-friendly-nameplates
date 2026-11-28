@@ -20,6 +20,12 @@ if ($luaSource -notmatch '(?m)^local VERSION = "([^"]+)"\s*$' -or $Matches[1] -c
 if ($Tag -and $Tag -cne "v$version") {
     throw "Release tag '$Tag' must match addon version 'v$version'."
 }
+$curseForgeNotes = Get-Content -LiteralPath (Join-Path $projectRoot 'CURSEFORGE_CHANGELOG.md')
+$curseForgeHeadings = @($curseForgeNotes -match '^\s*#{1,6}(\s|$)')
+if ($curseForgeHeadings.Count -ne 1 -or $curseForgeHeadings[0] -cne "## $version" -or
+    -not ($curseForgeNotes -match '^- \S')) {
+    throw "CURSEFORGE_CHANGELOG.md must contain only the version heading '## $version' and at least one change."
+}
 $outputRoot = Join-Path $projectRoot 'dist'
 New-Item -ItemType Directory -Path $outputRoot -Force | Out-Null
 $archivePath = Join-Path $outputRoot "SmartFriendlyNameplates-$version.zip"

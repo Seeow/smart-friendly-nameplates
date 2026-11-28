@@ -54,10 +54,11 @@ SmartFriendlyNameplates/
   LICENSE
 ```
 
-Tests, scripts, artwork and development files are excluded. `CHANGELOG.md` is
-used as the Markdown file changelog. The packager's release type follows the
-tag: names containing `alpha` or `beta` use that channel; a stable version tag
-uses Release.
+Tests, scripts, artwork and development files are excluded. CurseForge reads
+[CURSEFORGE_CHANGELOG.md](../CURSEFORGE_CHANGELOG.md) for the published file's
+notes. [CHANGELOG.md](../CHANGELOG.md) keeps the full development history.
+The packager's release type follows the tag. Tags containing `alpha` or `beta`
+use that channel. A stable version tag uses Release.
 
 ## Development and PR merge
 
@@ -83,9 +84,13 @@ issue announcement, as described below.
 2. Update the version in both `SmartFriendlyNameplates.toc` and the Lua `VERSION`
    constant. Move the accumulated `Unreleased` entries into a new version section
    in `CHANGELOG.md`, retaining an `Unreleased` section for future changes.
-3. Run the Lua checks and build locally. The packaging script verifies that the
-   two version values match. The commands below use `0.2.4` as an example;
-   substitute the version actually being prepared:
+   Replace `CURSEFORGE_CHANGELOG.md` with one `## <version>` heading and a short
+   list of what players will notice or can do. Use the names players see in
+   the addon and group related changes into one bullet. Leave implementation
+   details in `CHANGELOG.md`.
+3. Run the Lua checks and build locally. The packaging script checks that the
+   two version values and the CurseForge changelog heading match. Substitute
+   the version being prepared for `0.2.4` in the example below.
 
    ```powershell
    ./scripts/package.ps1 -Tag v0.2.4
