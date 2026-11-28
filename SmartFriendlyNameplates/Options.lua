@@ -490,6 +490,10 @@ function addon.RegisterOptions()
     Slider("nameSize", L.UI_NAME_SIZE, 8, 32, 1, CustomNameSize,
         L.UI_CUSTOM_NAME_SIZE_DESC, L.UI_REQUIRES_NAME_SIZE)
     Checkbox("classColorsOnly", L.UI_COLORS, L.UI_COLORS_DESC)
+    Checkbox("showLevel", L.UI_SHOW_LEVEL, L.UI_SHOW_LEVEL_DESC)
+    local function Levels(options) return options.enabled and options.showLevel end
+    Slider("levelSize", L.UI_LEVEL_SIZE, 8, 32, 1, Levels,
+        L.UI_SHOW_LEVEL_DESC, L.UI_REQUIRES_LEVEL_SIZE)
     Checkbox("showGuild", L.UI_GUILD, L.UI_GUILD_DESC)
     Text("GameFontHighlightSmall", L.UI_SUBTITLES_HELP)
     local function Subtitles(options)

@@ -105,6 +105,10 @@ it. The general Restore defaults button is at the top of the panel.
   minion filtering and hidden health bars. Off by default.
 - **Use class colours for names without health bars**: apply class colours only
   to name-only players while filtering is enabled.
+- **Show level next to the name**: show the level of friendly players and
+  included NPCs in gold to the right of their name while their health bars are
+  hidden. Off by default. The **Level font size** slider adjusts the number
+  independently of the name, from 8 to 32 (default 12).
 - **Show guild below name-only players**: display the player's guild beneath
   their visible name, when guild information is available. Hide it with full bars.
 - **Include friendly NPCs**: enable native friendly NPC nameplates and manage
@@ -127,11 +131,11 @@ it. The general Restore defaults button is at the top of the panel.
   name (0–12, default 2), colour using the game's native colour picker, and
   whether to wrap the text in `<…>` (on by default). Click the colour swatch
   to preview changes live; Cancel restores the previous colour. The adjacent
-  **Default** button resets only the colour (RGB 0.7/0.85/0.7). These
-  controls affect the addon's guild, minion-title and NPC-title subtitles, not
-  native names.
+  **Default** button resets only the colour (RGB 0.7/0.85/0.7). These controls
+  affect the addon's guild, minion-title and NPC-title subtitles.
 - **Restore defaults**: enable filtering, group/combat conditions and class
-  colours; disable minions, target/focus/mouseover rules, guild and NPC support.
+  colours; disable minions, target/focus/mouseover rules, levels, guild and
+  NPC support.
   Minion titles default to off. NPC preferences default to names only with titles,
   with the NPC-target rule off.
   Disable custom name sizing and reset name and subtitle appearance too. Only

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add an optional gold level indicator to the right of name-only friendly
+  players and NPCs, with an independent font size slider.
+
 ## 0.2.4
 
 - Add experimental sliders for `nameplateMaxDistance` and
