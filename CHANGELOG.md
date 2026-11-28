@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- Add a name-only height slider from −30 to +30 with the original position at 0.
+## 0.2.5
 
+- Add a name-only height slider from −30 to +30 with the original position at 0.
 - Add an optional gold level indicator to the right of name-only friendly
   players and NPCs, with an independent font size slider.
 
