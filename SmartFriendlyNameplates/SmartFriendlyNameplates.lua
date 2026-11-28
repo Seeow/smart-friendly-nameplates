@@ -13,6 +13,8 @@ local DEFAULTS = {
     includeMinions = false,
     showMinionTitle = false,
     showGuild = false,
+    showLevel = false,
+    levelSize = 12,
     includeNPCs = false,
     showNPCBars = false,
     showNPCTitle = true,
@@ -30,7 +32,7 @@ local DEFAULTS = {
     subtitleBrackets = true,
 }
 addon.DEFAULTS = DEFAULTS
-local RANGES = { nameSize = { 8, 32 }, subtitleSize = { 8, 24 }, subtitleOffset = { 0, 12 },
+local RANGES = { nameSize = { 8, 32 }, levelSize = { 8, 32 }, subtitleSize = { 8, 24 }, subtitleOffset = { 0, 12 },
     subtitleRed = { 0, 1 }, subtitleGreen = { 0, 1 }, subtitleBlue = { 0, 1 } }
 local SELECTION_RULES = { { "showTarget", "target" }, { "showFocus", "focus" }, { "showMouseover", "mouseover" } }
 local PREFIX = "|cff66ccffSmart Friendly Nameplates:|r "
@@ -58,6 +60,7 @@ local centerStatus = setmetatable({}, { __mode = "k" })
 local InstallLayoutHook
 local subtitleLabels = setmetatable({}, { __mode = "k" })
 local subtitleState = setmetatable({}, { __mode = "k" })
+local levelLabels = setmetatable({}, { __mode = "k" })
 local warnings = {}
 local pendingCVars = false
 local elapsedSinceUpdate = 0
@@ -527,8 +530,6 @@ local function HideSubtitle(frame)
 end
 
 local function ShowSubtitle(frame, unit)
-    -- This sibling region must follow native name visibility explicitly.
-    if Flag(frame.name.IsShown, frame.name) ~= true then return HideSubtitle(frame) end
     local text
     if db.showGuild and Flag(UnitIsPlayer, unit) == true then
         text = Read(GetGuildInfo, unit)
@@ -571,6 +572,42 @@ local function ShowSubtitle(frame, unit)
     if not state.shown then label:Show(); state.shown = true; Measure("subtitleWrites") end
 end
 
+local function HideLevel(frame)
+    local state = levelLabels[frame]
+    if not state or not state.shown or not Accessible(state.label) then return end
+    local ok = pcall(state.label.Hide, state.label)
+    if ok then state.shown = false else Warn("level", L.ERROR_RESTORE_VISUAL) end
+end
+
+local function ShowLevel(frame, unit)
+    if not db.showLevel or (Flag(UnitIsPlayer, unit) ~= true and not IsOrdinaryNPC(unit)) then
+        return HideLevel(frame)
+    end
+    local level = Read(UnitLevel, unit)
+    if not (type(level) == "number" and level > 0) then return HideLevel(frame) end
+    local state = levelLabels[frame]
+    if not state then
+        local label = frame:CreateFontString(nil, "OVERLAY", "SystemFont_NamePlateLevel")
+        label:SetTextColor(0.95, 0.72, 0.30)
+        state = { label = label }
+        levelLabels[frame] = state
+    end
+    if state.size ~= db.levelSize then
+        local path, _, flags = NameFont(state.label)
+        if path and state.label:SetFont(path, db.levelSize, flags) ~= false then state.size = db.levelSize end
+    end
+    if state.anchor ~= frame.name then
+        state.label:ClearAllPoints()
+        state.label:SetPoint("LEFT", frame.name, "RIGHT", 4, 0)
+        state.anchor = frame.name
+    end
+    if state.level ~= level then
+        state.label:SetText(tostring(level))
+        state.level = level
+    end
+    if not state.shown then state.label:Show(); state.shown = true end
+end
+
 local function RestoreNameVisuals(frame)
     RestoreNameLayout(frame)
     if frame.name then
@@ -579,6 +616,7 @@ local function RestoreNameVisuals(frame)
         RestoreNameColor(frame.name)
     end
     HideSubtitle(frame)
+    HideLevel(frame)
 end
 
 local function UpdateNameVisuals(frame, unit)
@@ -588,7 +626,14 @@ local function UpdateNameVisuals(frame, unit)
         ClearNameWidth(frame.name)
     end
     ColorName(frame.name, unit)
-    ShowSubtitle(frame, unit)
+    -- Sibling regions must follow native name visibility explicitly.
+    if Flag(frame.name.IsShown, frame.name) == true then
+        ShowSubtitle(frame, unit)
+        ShowLevel(frame, unit)
+    else
+        HideSubtitle(frame)
+        HideLevel(frame)
+    end
 end
 
 local function RestoreFrame(frame)
@@ -630,8 +675,10 @@ local function ShowNameOnly(frame, unit)
     -- SetShowOnlyName helpers taints fields later read by health calculations.
     -- Keep ALL addon bookkeeping outside Blizzard frames. Never read native
     -- health-bar state or pass health values through Blizzard's Lua helpers.
+    local level = levelLabels[frame]
     local function Fade(piece)
-        if piece == frame.name or piece == subtitleLabels[frame] or not Accessible(piece) then return end
+        if piece == frame.name or piece == subtitleLabels[frame] or (level and piece == level.label)
+            or not Accessible(piece) then return end
         local alpha, known = Read(piece.GetAlpha, piece)
         if not known or type(alpha) ~= "number" then return end
         if before[piece] == nil then
@@ -1241,6 +1288,7 @@ local function Status(emit)
         and L.VALUE_PROFILE_GLOBAL or L.VALUE_PROFILE_CHARACTER))
     emit(string.format(L.STATUS_COUNTS, Count(plates), Count(nameOnlyFrames), Count(forbidden)))
     emit(string.format(L.STATUS_COLORS, db.classColorsOnly and L.VALUE_YES or L.VALUE_NO))
+    emit(string.format(L.STATUS_NAME_ONLY_LEVEL, db.showLevel and L.VALUE_YES or L.VALUE_NO, db.levelSize))
     emit(string.format(L.STATUS_GUILD, db.showGuild and L.VALUE_YES or L.VALUE_NO))
     emit(string.format(L.STATUS_MINION_TITLE, db.showMinionTitle and L.VALUE_YES or L.VALUE_NO))
     emit(string.format(L.STATUS_NPCS, db.includeNPCs and L.VALUE_YES or L.VALUE_NO,

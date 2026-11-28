@@ -199,6 +199,13 @@ local function Context(previous, options)
         end
         error("missing widget: " .. text)
     end
+    function ctx:slider(title)
+        local row = self:widget(title).point[2]
+        for _, widget in ipairs(self.widgets) do
+            if widget.kind == "Slider" and widget.parent == row then return widget end
+        end
+        error("missing slider: " .. title)
+    end
     function ctx:click(text)
         local widget = self:widget(text)
         if widget.kind == "CheckButton" then widget.checked = not widget.checked end
@@ -223,6 +230,7 @@ local function Context(previous, options)
     env.UnitIsPlayer = function(unit) return ReadUnit(unit, "player") end
     env.UnitIsMinion = function(unit) return ReadUnit(unit, "minion") end
     env.UnitIsFriend = function(_, unit) return ReadUnit(unit, "friendly") end
+    env.UnitLevel = function(unit) return ReadUnit(unit, "level") end
     env.UnitIsUnit = function(unit, other)
         if other == "target" or other == "focus" or other == "mouseover" then
             local override = ReadUnit(unit, other)
@@ -2411,6 +2419,138 @@ local function MinionTooltip(title, colorblind)
     return tooltip
 end
 
+test("gold player levels follow the name across styles independently of the guild subtitle", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    local unit, frame = ctx:unit("nameplate1", { level = 29, guild = "Example" })
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    equal(#frame.extraRegions, 0, "levels are off by default")
+    ctx:click(L.UI_SHOW_LEVEL)
+    local label = frame.extraRegions[1]
+    equal(label.text, "29")
+    equal(label.point[1], "LEFT")
+    equal(label.point[2], frame.name)
+    equal(label.point[3], "RIGHT")
+    assert(label.point[4] > 0)
+    equal(label.point[5], 0)
+    equal(label.textColor[1], 0.95)
+    equal(label.textColor[2], 0.72)
+    equal(label.textColor[3], 0.30)
+    equal(BarVisible(frame), 0)
+    ctx:click(GUILD)
+    local subtitle = frame.extraRegions[2]
+    equal(subtitle.text, "<Example>")
+    equal(subtitle.point[1], "TOP")
+    ctx:click(L.UI_SUBTITLE_BRACKETS)
+    equal(subtitle.text, "Example")
+    equal(label.text, "29")
+    frame.name.text = "A long name that extends beyond the health bar"
+    for _, style in ipairs({ "Large", "Block", "CastFocus", "Thin", "Classic", "Default" }) do
+        ctx:nativeLayout(frame, style)
+        ctx:tick()
+        equal(frame.name:IsTruncated(), false)
+        equal(label.point[2], frame.name)
+        equal(label.point[3], "RIGHT")
+        equal(label.alpha, 1)
+        equal(label.shown, true)
+    end
+    unit.level = 30
+    ctx:tick()
+    equal(label.text, "30")
+    equal(subtitle.text, "Example")
+    unit.party = true
+    ctx:emit("GROUP_ROSTER_UPDATE")
+    equal(BarVisible(frame), 1)
+    equal(label.shown, false)
+    unit.party = false
+    ctx:emit("GROUP_ROSTER_UPDATE")
+    equal(label.shown, true)
+    frame.name.shown = false
+    ctx:nativeNameUpdate(frame)
+    equal(label.shown, false)
+    equal(subtitle.shown, false)
+    frame.name.shown = true
+    ctx:click(L.UI_SHOW_LEVEL)
+    equal(label.shown, false)
+    equal(subtitle.text, "Example")
+    equal(#frame.extraRegions, 2)
+end)
+
+test("level font size is independent from name font size and saved per profile", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    local slider = ctx:slider(L.UI_LEVEL_SIZE)
+    equal(slider.alpha, 0.5)
+    ctx:click(L.UI_SHOW_LEVEL)
+    equal(slider.alpha, 1)
+    ctx.addon.SetOption("includeNPCs", true)
+    ctx.addon.SetOption("showNPCTitle", false)
+    local _, player = ctx:unit("nameplate1", { level = 35 })
+    local _, npc = ctx:unit("nameplate2", { player = false, level = 42 })
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate2")
+    local playerLevel, npcLevel = player.extraRegions[1], npc.extraRegions[1]
+    equal(playerLevel.fontSize, 12)
+    slider:SetValue(22)
+    equal(playerLevel.fontSize, 22)
+    equal(npcLevel.fontSize, 22)
+    ctx:click(L.UI_CUSTOM_NAME_SIZE)
+    ctx:slider(L.UI_NAME_SIZE):SetValue(18)
+    equal(player.name.fontSize, 18)
+    equal(npc.name.fontSize, 18)
+    equal(playerLevel.fontSize, 22)
+    equal(npcLevel.fontSize, 22)
+    local writes = playerLevel.visualWrites.font
+    ctx:tick()
+    equal(playerLevel.visualWrites.font, writes)
+    ctx:click(L.UI_CUSTOM_NAME_SIZE)
+    equal(playerLevel.fontSize, 22)
+    local reload = Context(ctx)
+    equal(reload.addon.GetOptions().levelSize, 22)
+    reload.addon.RestoreDefaults()
+    equal(reload.addon.GetOptions().levelSize, 12)
+end)
+
+test("name-only NPC levels preserve titles when the level is unavailable", function()
+    local ctx = Context(nil, { locale = "frFR" })
+    ctx:click(ctx.addon.L.UI_SHOW_LEVEL)
+    local unit, frame = ctx:unit("nameplate1", { player = false, level = 35, tooltip = NPCTooltip("Marchand") })
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    equal(#frame.extraRegions, 0, "levels require native NPC support")
+    ctx.addon.SetOption("includeNPCs", true)
+    local subtitle, label = frame.extraRegions[1], frame.extraRegions[2]
+    equal(label.text, "35")
+    equal(subtitle.text, "<Marchand>")
+    for _, unknown in ipairs({ SECRET, API_ERROR, 0, -1 }) do
+        unit.level = unknown
+        ctx:tick()
+        equal(label.shown, false)
+        equal(subtitle.text, "<Marchand>")
+        equal(BarVisible(frame), 0)
+    end
+    ctx.addon.SetOption("showNPCTitle", false)
+    equal(subtitle.shown, false)
+    unit.level = 36
+    ctx:tick()
+    equal(label.text, "36")
+    equal(label.shown, true)
+    ctx.addon.SetOption("npcShowTarget", true)
+    ctx.target = "nameplate1"
+    ctx:emit("PLAYER_TARGET_CHANGED")
+    equal(label.shown, false)
+    equal(BarVisible(frame), 1)
+    ctx.target = nil
+    ctx:emit("PLAYER_TARGET_CHANGED")
+    equal(label.shown, true)
+    ctx:emit("NAME_PLATE_UNIT_REMOVED", "nameplate1")
+    equal(label.shown, false)
+    ctx.addon.SetOption("includeMinions", true)
+    ctx:unit("nameplate1", { player = false, minion = true, level = 48 }, frame)
+    ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
+    equal(BarVisible(frame), 0)
+    equal(label.shown, false, "reused minion frames do not display levels")
+end)
+
 test("minion titles read typed owner lines regardless of tooltip position or colourblind setting", function()
     for _, mode in ipairs({ "0", "1", "unavailable" }) do
         local ctx = Context()
@@ -4082,11 +4222,8 @@ test("localized name size slider shows its prerequisites and changes only names"
     for _, locale in ipairs(clientLocales) do
         local ctx = Context(nil, { locale = locale })
         ctx:emit("PLAYER_ENTERING_WORLD")
-        local L, slider = ctx.addon.L
-        for _, widget in ipairs(ctx.widgets) do
-            if widget.kind == "Slider" and widget.minimum == 8 and widget.maximum == 32 then slider = widget end
-        end
-        assert(slider)
+        local L = ctx.addon.L
+        local slider = ctx:slider(L.UI_NAME_SIZE)
         equal(slider.alpha, 0.5)
         slider.scripts.OnEnter(slider)
         equal(ctx.env.GameTooltip.lines[1], L.UI_CUSTOM_NAME_SIZE_DESC)
