@@ -79,14 +79,22 @@ no prior visit to the game's nameplate settings is required.
 ## In-game options
 
 Open **Options → Add-ons → Smart Friendly Nameplates**, or type **`/sfn`**.
-The scrollable panel groups profiles, player rules, minions, NPCs,
-appearance and diagnostics. A summary shows which player conditions currently
-keep bars visible. Preferences whose prerequisites are off are dimmed and
-explained; they remain editable for later use.
-Settings use the game's two-column layout: labels on the left, controls on the
-right, section headings and a highlight on hover. Hover a row or its control for
-the description and any prerequisites. Click a checkbox's label or row to toggle
-it. The general Restore defaults button is at the top of the panel.
+The options use the game's own settings pages, controls and tooltips:
+
+- **Smart Friendly Nameplates** (general): setup state, a summary of the
+  player conditions that currently keep bars visible, the master switch and
+  profiles, with the profile-wide **Restore defaults** button.
+- **Players**: visibility rules, dungeons and raids, and player minions.
+- **Friendly NPCs**: friendly NPC support and their name-only display.
+- **Appearance**: names without health bars, levels and subtitles.
+- **Advanced**: experimental nameplate distance, diagnostics and counters.
+
+Hover a setting for its description. A greyed-out setting depends on another
+option, which its tooltip names in red, and cannot be changed until that
+option is enabled; its value is kept. The game's **Defaults** button resets
+the open page's settings in the active profile; choosing all settings there
+also resets the game's own options. It never changes the profile selection,
+the performance counters or the experimental distances.
 
 - **Enable friendly nameplate filtering**: master switch. Other preferences are
   kept when it is off.
@@ -145,18 +153,19 @@ it. The general Restore defaults button is at the top of the panel.
   +30 (default 0). Subtitles and level labels follow the name. When the
   health bar appears, the name returns to its native position.
 - **Subtitle appearance**: choose font size (8–24, default 12), gap below the
-  name (0–12, default 2), colour using the game's native colour picker, and
-  whether to wrap the text in `<…>` (on by default). Click the colour swatch
-  to preview changes live; Cancel restores the previous colour. The adjacent
-  **Default** button resets only the colour (RGB 0.7/0.85/0.7). These controls
-  affect the addon's guild, minion-title and NPC-title subtitles.
+  name (0–12, default 2), colour using the game's native colour swatch, and
+  whether to wrap the text in `<…>` (on by default). The swatch previews changes
+  live; Cancel restores the previous colour. The adjacent **Default** button
+  resets only the colour (RGB 0.7/0.85/0.7). These controls affect the addon's
+  guild, minion-title and NPC-title subtitles and are greyed out while none of
+  those subtitles is enabled.
 - **Restore defaults**: enable filtering, group/combat conditions and class
   colours; disable minions, target/focus/mouseover rules, levels, guild and
   NPC support. Dungeons and raids return to health bars.
   Minion titles default to off. NPC preferences default to names only with titles,
   with the NPC-target rule off.
   Disable custom name sizing and reset name and subtitle appearance too. Only
-  the active profile changes.
+  the active profile changes, on every page.
 - **Print status** and **Inspect target**: print diagnostics and the reason for
   a unit's display, including protected or paused nameplates.
 - **Retry setup**: reapply required game settings and rescan accessible
@@ -171,16 +180,16 @@ Changes apply immediately and are saved in the active profile. Changes to protec
 game settings wait until combat ends. The panel distinguishes that wait from
 failed changes, unavailable settings and settings changed elsewhere. It shows
 the effective setup state rather than treating every requested change as applied.
-The panel scrolls to keep every option accessible and shares saved preferences
-with slash commands.
+The pages share saved preferences with slash commands and show changes made
+elsewhere, such as a profile switch.
 Labels, descriptions, chat messages, warnings and diagnostics follow `GetLocale()`.
 There is no separate language preference to keep in sync with the game. Translated
-button labels wrap and the panel adjusts its layout to fit them.
+texts and button labels wrap to fit the settings list.
 
 ## Experimental nameplate distance
 
-In `/sfn`, **Experimental nameplate distance** provides two sliders from 1 to
-45: **General nameplate distance** (`nameplateMaxDistance`) and **Player
+On the **Advanced** page, **Experimental nameplate distance** provides two
+sliders from 1 to 45: **General nameplate distance** (`nameplateMaxDistance`) and **Player
 nameplate distance** (`nameplatePlayerMaxDistance`). Each slider reads the live
 client setting and changes only that CVar when moved, outside combat. Opening
 the panel or loading this build does not change existing distances.
@@ -203,7 +212,7 @@ names-only and full-bar displays, then restore the original distances.
 
 ## Profiles
 
-Use **Use global profile** at the top of `/sfn` to choose where settings are saved:
+Use **Use global profile** on the general page of `/sfn` to choose where settings are saved:
 
 - **Unchecked — Character:** use this character's independent preferences.
 - **Checked — Global:** share preferences with other characters that also select
@@ -438,6 +447,14 @@ verified in game, check:
    game-option change with **My game settings**. Check whether delves, scenarios,
    battlegrounds and arenas also protect friendly nameplates; the addon only
    switches modes for dungeons and raids.
+7. The options pages, with `/console taintLog 1` and after a `/reload`: open
+   each page from `/sfn` and from the Add-ons list, in several languages and at
+   different interface scales. Texts and buttons must wrap without overlap and
+   update after slash commands, profile switches and combat. Greyed-out settings
+   must follow their prerequisite across pages and ignore clicks. Check the
+   game's **Defaults** dialog for one page and for all settings, the colour
+   swatch's Cancel, the dungeon and raid dropdown and both distance sliders,
+   then confirm the taint log does not blame the addon.
 
 For repeatable performance checks, use the same scene, options and observation
 duration. Enable counters, reset them, wait without changing the setup, and copy

@@ -79,6 +79,7 @@ local function Context(previous, options)
         function widget:SetScrollChild(child) self.scrollChild = child end
         function widget:SetVerticalScroll(value) self.verticalScroll = value end
         function widget:SetJustifyH() end
+        function widget:SetJustifyV() end
         function widget:SetFontObject(object) self.fontObject = object end
         function widget:GetFont() return self.fontPath or "Fonts/FRIZQT__.TTF", self.fontSize or 12, self.fontFlags or "" end
         function widget:SetFont(path, size, flags)
@@ -181,12 +182,66 @@ local function Context(previous, options)
         self.text, self.wrap = text, wrap
     end
     function env.GameTooltip:AddLine(text) self.lines[#self.lines + 1] = text end
+    -- Native settings API (Blizzard_Settings_Shared, forever branch) with a
+    -- simulated settings list. Opening the panel displays every page at once.
+    local callbacks, registered = {}, {}
+    ctx.allCategories, ctx.timers, ctx.controls, ctx.elements, ctx.headers = {}, {}, {}, {}, {}
+    local function Trigger(variable, setting, value)
+        assert(value ~= nil, "settings never notify a nil value: " .. variable)
+        local list = {}
+        for index, callback in ipairs(callbacks[variable] or {}) do list[index] = callback end
+        for _, callback in ipairs(list) do callback(setting, value) end
+    end
+    local function Listen(variable, callback)
+        callbacks[variable] = callbacks[variable] or {}
+        table.insert(callbacks[variable], callback)
+        return function()
+            for index, candidate in ipairs(callbacks[variable]) do
+                if candidate == callback then table.remove(callbacks[variable], index); return end
+            end
+        end
+    end
+    local function Initializer(kind, template, data)
+        local initializer = { kind = kind, template = template, data = data or {}, predicates = {}, stateVariables = {} }
+        function initializer:SetParentInitializer(parent, predicate)
+            assert(parent and parent ~= self)
+            self.parentInitializer = parent
+            if predicate then self:AddModifyPredicate(predicate) end
+        end
+        function initializer:AddModifyPredicate(predicate) table.insert(self.predicates, predicate) end
+        function initializer:EvaluateModifyPredicates()
+            for _, predicate in ipairs(self.predicates) do if not predicate() then return false end end
+            return true
+        end
+        function initializer:AddEvaluateStateCVar(variable) table.insert(self.stateVariables, variable) end
+        function initializer:GetSetting() return self.data.setting end
+        function initializer:GetName() return self.data.setting and self.data.setting:GetName() or self.data.name end
+        function initializer:GetTooltip() return self.data.tooltip end
+        function initializer:GetExtent() return nil end
+        function initializer:InitFrame(frame) if frame.Init then frame:Init(self) end end
+        function initializer:Resetter() end
+        return initializer
+    end
+    local nextCategoryID = 42
+    local function Category(name, parent)
+        assert(type(name) == "string" and name ~= "", "category name")
+        local category = { name = name, parent = parent, settings = {}, id = nextCategoryID, layout = { initializers = {} } }
+        nextCategoryID = nextCategoryID + 1
+        function category:GetID() return self.id end
+        function category.layout:AddInitializer(initializer) table.insert(self.initializers, initializer) end
+        ctx.allCategories[#ctx.allCategories + 1] = category
+        return category, category.layout
+    end
+    local function Control(category, kind, setting, options, tooltip)
+        local initializer = Initializer(kind, nil, { setting = setting, name = setting:GetName(), options = options,
+            tooltip = tooltip })
+        category.layout:AddInitializer(initializer)
+        return initializer
+    end
     local settings = {
-        RegisterCanvasLayoutCategory = function(panel, title)
-            local category = { panel = panel, name = title }
-            function category:GetID() return 42 end
-            return category
-        end,
+        VarType = { Boolean = "boolean", Number = "number", String = "string" },
+        RegisterVerticalLayoutCategory = function(name) return Category(name) end,
+        RegisterVerticalLayoutSubcategory = function(parent, name) assert(parent); return Category(name, parent) end,
         RegisterAddOnCategory = function(category)
             ctx.categories[#ctx.categories + 1] = category
         end,
@@ -194,32 +249,328 @@ local function Context(previous, options)
             assert(not ctx.combat, "settings opened in combat")
             equal(id, 42, "use category ID to open options")
             ctx.openedCategory = id
-            ctx.categories[1].panel:Show()
+            ctx:showSettings()
         end,
+        RegisterProxySetting = function(category, variable, variableType, name, default, get, set)
+            assert(type(variable) == "string" and not registered[variable], "unique variable " .. tostring(variable))
+            assert(type(name) == "string", variable .. " name")
+            assert(variableType == "boolean" or variableType == "number" or variableType == "string", variable .. " type")
+            if default ~= nil then equal(type(default), variableType, variable .. " default type") end
+            local setting = { variable = variable, variableType = variableType, name = name, default = default }
+            registered[variable] = setting
+            category.settings[#category.settings + 1] = setting
+            function setting:GetName() return self.name end
+            function setting:GetVariable() return self.variable end
+            function setting:GetVariableType() return self.variableType end
+            function setting:GetDefaultValue() return self.default end
+            function setting:GetValue()
+                local value = get()
+                equal(type(value), variableType, variable .. " value type")
+                return value
+            end
+            -- SettingMixin:SetValue/ApplyValue without the Apply commit flag.
+            function setting:SetValue(value)
+                if self.locked then return end
+                equal(type(value), variableType, variable .. " SetValue type")
+                if get() ~= value then
+                    self.locked = true
+                    set(value)
+                    self.locked = false
+                end
+                Trigger(variable, self, value)
+            end
+            function setting:SetValueToDefault()
+                if self.default == nil then return false end
+                self:SetValue(self.default)
+                return true
+            end
+            function setting:NotifyUpdate() Trigger(variable, self, self:GetValue()) end
+            return setting
+        end,
+        CreateCheckbox = function(category, setting, tooltip)
+            equal(setting.variableType, "boolean")
+            return Control(category, "checkbox", setting, nil, tooltip)
+        end,
+        CreateSlider = function(category, setting, options, tooltip)
+            equal(setting.variableType, "number")
+            assert(options and options.minValue and options.maxValue and options.steps)
+            return Control(category, "slider", setting, options, tooltip)
+        end,
+        CreateDropdown = function(category, setting, options, tooltip)
+            assert(type(options) == "function" or type(options) == "table")
+            return Control(category, "dropdown", setting, options, tooltip)
+        end,
+        CreateColorSwatch = function(category, setting, tooltip, options)
+            equal(setting.variableType, "string")
+            return Control(category, "color", setting, options, tooltip)
+        end,
+        CreateSliderOptions = function(minimum, maximum, rate)
+            local sliderOptions = { minValue = minimum, maxValue = maximum, steps = (maximum - minimum) / rate }
+            function sliderOptions:SetLabelFormatter(labelType, formatter)
+                self.formatters = self.formatters or {}
+                self.formatters[labelType] = formatter
+            end
+            return sliderOptions
+        end,
+        CreateControlTextContainer = function()
+            local container = { data = {} }
+            function container:Add(value, label, tooltip)
+                table.insert(self.data, { value = value, label = label, tooltip = tooltip })
+            end
+            function container:GetData() return self.data end
+            return container
+        end,
+        CreateElementInitializer = function(template, data) return Initializer("element", template, data) end,
     }
-    if not (options and options.lateSettings) then env.Settings = settings end
+    if not (options and options.lateSettings) then
+        env.Settings = settings
+        env.CreateSettingsListSectionHeaderInitializer = function(name, tooltip)
+            return Initializer("header", "SettingsListSectionHeaderTemplate", { name = name, tooltip = tooltip })
+        end
+    end
     ctx.settings = settings
+    ctx.headerInitializer = function(name, tooltip)
+        return Initializer("header", "SettingsListSectionHeaderTemplate", { name = name, tooltip = tooltip })
+    end
+    env.MinimalSliderWithSteppersMixin = { Label = { Left = 1, Right = 2, Top = 3, Min = 4, Max = 5 } }
+    -- Blizzard_ColorPickerFrame, Classic family: hiding runs no callback; OK and
+    -- Cancel hide the picker before calling back.
+    local picker = { shown = false, r = 0, g = 0, b = 0 }
+    function picker:Show() self.shown = true end
+    function picker:Hide() self.shown = false end
+    function picker:IsShown() return self.shown end
+    function picker:GetColorRGB() return self.r, self.g, self.b end
+    function picker:GetPreviousValues()
+        local previous = self.previousValues
+        return previous.r, previous.g, previous.b, previous.a
+    end
+    function picker:SetColorRGB(r, g, b) -- OnColorSelect
+        self.r, self.g, self.b = r, g, b
+        if self.swatchFunc then self.swatchFunc() end
+    end
+    function picker:SetupColorPickerAndShow(info)
+        self.swatchFunc, self.cancelFunc = info.swatchFunc, info.cancelFunc
+        self.previousValues = { r = info.r, g = info.g, b = info.b, a = info.opacity }
+        self:SetColorRGB(info.r, info.g, info.b)
+        self:Show()
+    end
+    function picker:Okay()
+        self:Hide()
+        self.swatchFunc()
+    end
+    function picker:Cancel()
+        self:Hide()
+        if self.cancelFunc then self.cancelFunc(self.previousValues) end
+    end
+    env.ColorPickerFrame, ctx.picker = picker, picker
+    env.SettingsPanel = { shown = false, Container = { SettingsList = { ScrollBox = {} } } }
+    function env.SettingsPanel:IsShown() return self.shown end
+    env.EventRegistry = { callbacks = {} }
+    function env.EventRegistry:RegisterCallback(event, callback, owner)
+        assert(type(callback) == "function" and owner ~= nil, event)
+        self.callbacks[event] = self.callbacks[event] or {}
+        table.insert(self.callbacks[event], { callback = callback, owner = owner })
+    end
+    function env.EventRegistry:TriggerEvent(event, ...)
+        for _, entry in ipairs(self.callbacks[event] or {}) do entry.callback(entry.owner, ...) end
+    end
+    function env.SettingsPanel.Container.SettingsList.ScrollBox:GetWidth() return ctx.listWidth or 640 end
+    env.C_Timer = { After = function(delay, callback)
+        equal(delay, 0)
+        ctx.timers[#ctx.timers + 1] = callback
+    end }
+    -- One frame passes: deferred panel refreshes run.
+    function ctx:flush()
+        for _ = 1, 10 do
+            if #self.timers == 0 then return end
+            local timers = self.timers
+            self.timers = {}
+            for _, callback in ipairs(timers) do callback() end
+        end
+        error("deferred refreshes keep rescheduling")
+    end
+    local function NewControl(initializer, category)
+        local setting = initializer.data.setting
+        local control = { kind = initializer.kind, initializer = initializer, setting = setting, category = category,
+            text = initializer:GetName(), handles = {}, notifications = 0 }
+        local function Evaluate()
+            control.enabled = initializer:EvaluateModifyPredicates()
+            control.alpha = control.enabled and 1 or 0.5
+        end
+        -- MinimalSlider formats its label when the thumb moves, before the
+        -- setting changes, and not again when a notification leaves it in place.
+        local function Format(value)
+            local formatters = initializer.kind == "slider" and initializer.data.options.formatters
+            control.label = formatters and formatters[2] and formatters[2](value)
+        end
+        control.value = setting:GetValue()
+        Format(control.value)
+        local sliderOptions = initializer.kind == "slider" and initializer.data.options
+        if sliderOptions then
+            control.minimum, control.maximum, control.steps = sliderOptions.minValue, sliderOptions.maxValue,
+                sliderOptions.steps
+        end
+        Evaluate()
+        table.insert(control.handles, Listen(setting.variable, function(_, value)
+            if value ~= control.value then Format(value) end
+            control.value, control.notifications = value, control.notifications + 1
+            Evaluate()
+        end))
+        local parent = initializer.parentInitializer
+        if parent and parent.data.setting then
+            table.insert(control.handles, Listen(parent.data.setting.variable, Evaluate))
+        end
+        for _, variable in ipairs(initializer.stateVariables) do
+            table.insert(control.handles, Listen(variable, Evaluate))
+        end
+        function control:GetChecked() return self.value end
+        function control:GetValue() return self.value end
+        function control:IsEnabled() return self.enabled end
+        -- Disabled native controls ignore input.
+        function control:Click()
+            if self.enabled then self.setting:SetValue(not self.value) end
+        end
+        function control:SetValue(value)
+            -- Blizzard's colour swatch has no disabled state (empty SetButtonState).
+            if not self.enabled and self.kind ~= "color" then return end
+            if value ~= self.value then
+                self.value = value
+                Format(value)
+            end
+            self.setting:SetValue(value)
+        end
+        if control.kind == "color" then
+            local swatch = {}
+            function swatch:GetParent() return control end
+            function control:GetSetting() return self.setting end
+            function control:Release() self.released = true end
+            local function Hex(r, g, b)
+                local function Byte(value) return math.floor(value * 255 + 0.5) end
+                return string.format("ff%02x%02x%02x", Byte(r), Byte(g), Byte(b))
+            end
+            -- SettingsColorSwatchMixin OnSwatchClick, also reached by clicking the row.
+            function control:Click()
+                local hex = self.setting:GetValue()
+                local function Channel(index) return tonumber(hex:sub(index, index + 1), 16) / 255 end
+                env.ColorPickerFrame:SetupColorPickerAndShow({
+                    swatch = swatch, r = Channel(3), g = Channel(5), b = Channel(7),
+                    swatchFunc = function() self.setting:SetValue(Hex(env.ColorPickerFrame:GetColorRGB())) end,
+                    cancelFunc = function() self.setting:SetValue(Hex(env.ColorPickerFrame:GetPreviousValues())) end,
+                })
+            end
+        end
+        function control:Tooltip()
+            local tooltip = initializer.data.tooltip
+            if type(tooltip) == "function" then tooltip = tooltip() end
+            assert(tooltip == nil or type(tooltip) == "string", "tooltip text")
+            return self.text, tooltip
+        end
+        function control:Label() return self.label end
+        function control:Options()
+            local choices = initializer.data.options
+            if type(choices) == "function" then choices = choices() end
+            return choices
+        end
+        return control
+    end
+    function ctx:releaseSettings()
+        -- ScrollBoxFactoryInitializerMixin:Resetter calls the frame's Release.
+        for _, control in ipairs(self.controls) do
+            for _, release in ipairs(control.handles) do release() end
+            if control.Release then control:Release(control.initializer) end
+        end
+        for _, element in ipairs(self.elements) do element.initializer:Resetter(element.frame) end
+        self.controls, self.elements, self.headers = {}, {}, {}
+    end
+    -- Displays every registered page, as if each were selected in turn.
+    function ctx:renderSettings()
+        self:releaseSettings()
+        for _, category in ipairs(self.allCategories) do
+            for _, initializer in ipairs(category.layout.initializers) do
+                if initializer.kind == "element" then
+                    local frame = env.CreateFrame("Frame", nil, nil, initializer.template)
+                    initializer:InitFrame(frame)
+                    local extent = initializer:GetExtent()
+                    assert(extent == nil or extent > 0, "element extent")
+                    table.insert(self.elements, { initializer = initializer, frame = frame, extent = extent,
+                        category = category })
+                elseif initializer.kind == "header" then
+                    table.insert(self.headers, { text = initializer.data.name, tooltip = initializer.data.tooltip,
+                        category = category })
+                else
+                    table.insert(self.controls, NewControl(initializer, category))
+                end
+            end
+        end
+        self.rendered = true
+    end
+    function ctx:showSettings()
+        env.SettingsPanel.shown = true
+        if not self.rendered then self:renderSettings() end
+    end
+    function ctx:page(name)
+        for _, category in ipairs(self.allCategories) do
+            if category.name == name then return category end
+        end
+        error("missing settings page: " .. name)
+    end
+    -- The native Defaults button, "These settings" choice.
+    function ctx:defaults(name)
+        local category = self:page(name)
+        for _, setting in ipairs(category.settings) do setting:SetValueToDefault() end
+        env.EventRegistry:TriggerEvent("Settings.CategoryDefaulted", category)
+    end
+    -- The same button's "All settings" choice.
+    function ctx:defaultsAll()
+        for _, category in ipairs(self.allCategories) do
+            for _, setting in ipairs(category.settings) do setting:SetValueToDefault() end
+        end
+        env.EventRegistry:TriggerEvent("Settings.Defaulted")
+    end
+    function ctx:buttons()
+        local list = {}
+        for _, element in ipairs(self.elements) do
+            for _, button in ipairs(element.frame.sfnButtons or {}) do
+                if button.sfnEntry then list[#list + 1] = button end
+            end
+        end
+        return list
+    end
     function ctx:widget(text)
+        self:showSettings()
+        self:flush()
+        for _, control in ipairs(self.controls) do
+            if control.text == text then return control end
+        end
+        for _, button in ipairs(self:buttons()) do
+            if button.text == text then return button end
+        end
         for _, widget in ipairs(self.widgets) do
-            if widget.text == text or (widget.Text and widget.Text.text == text) then return widget end
+            if widget.text == text and widget.template == "BasicFrameTemplateWithInset" then return widget end
         end
         error("missing widget: " .. text)
     end
     function ctx:slider(title)
-        local row = self:widget(title).point[2]
-        for _, widget in ipairs(self.widgets) do
-            if widget.kind == "Slider" and widget.parent == row then return widget end
-        end
-        error("missing slider: " .. title)
+        local control = self:widget(title)
+        equal(control.kind, "slider", title)
+        return control
     end
     function ctx:click(text)
         local widget = self:widget(text)
-        if widget.kind == "CheckButton" then widget.checked = not widget.checked end
-        widget.scripts.OnClick(widget)
+        if widget.initializer then return widget:Click() end
+        -- Disabled buttons do not receive clicks.
+        if widget.enabled ~= false then widget.scripts.OnClick(widget) end
     end
+    -- Text visible in the displayed settings: labels, headers, buttons and rows.
     function ctx:hasText(text)
-        for _, widget in ipairs(self.widgets) do
-            if widget.text and widget.text:find(text, 1, true) then return true end
+        self:showSettings()
+        self:flush()
+        local function Has(value) return type(value) == "string" and value:find(text, 1, true) ~= nil end
+        for _, control in ipairs(self.controls) do if Has(control.text) then return true end end
+        for _, header in ipairs(self.headers) do if Has(header.text) then return true end end
+        for _, button in ipairs(self:buttons()) do if Has(button.text) then return true end end
+        for _, element in ipairs(self.elements) do
+            if element.frame.sfnText and Has(element.frame.sfnText.text) then return true end
         end
         return false
     end
@@ -292,6 +643,24 @@ local function Context(previous, options)
         env.CompactUnitFrame_UpdateName = ctx.nativeNameUpdater
     end
     env.hooksecurefunc = function(name, callback, postHook)
+        if type(name) == "table" and callback == "Release" then
+            local original = name.Release
+            name.Release = function(...)
+                original(...)
+                postHook(...)
+            end
+            return
+        end
+        if name == env.ColorPickerFrame then
+            equal(callback, "SetupColorPickerAndShow")
+            local original = name[callback]
+            name[callback] = function(...)
+                original(...)
+                postHook(...)
+            end
+            ctx.pickerHooks = (ctx.pickerHooks or 0) + 1
+            return
+        end
         if type(name) == "table" then
             assert(not ctx.failLayoutHook, "layout hooks unavailable")
             equal(callback, "UpdateAnchors")
@@ -1641,17 +2010,26 @@ local MINIONS = "Apply filtering to friendly player minions"
 local TARGET = "Show health bar for current target"
 local GUILD = "Show guild below name-only players"
 
-test("options register once under Add-ons without applying game settings at registration", function()
+test("options register once as native pages under Add-ons without applying game settings", function()
     local ctx = Context()
+    local L = ctx.addon.L
     equal(#ctx.categories, 1)
     equal(ctx.categories[1].name, "Smart Friendly Nameplates")
-    equal(ctx.categories[1].panel.shown, false)
+    equal(ctx.env.SettingsPanel.shown, false)
+    local pages = {}
+    for index, category in ipairs(ctx.allCategories) do
+        pages[index] = category.name
+        equal(category.parent, index > 1 and ctx.categories[1] or nil, category.name .. " parent")
+    end
+    equal(table.concat(pages, " | "), table.concat({ "Smart Friendly Nameplates", L.UI_PAGE_PLAYERS,
+        L.UI_SECTION_NPCS, L.UI_PAGE_APPEARANCE, L.UI_PAGE_ADVANCED }, " | "))
     equal(ctx:widget(FILTER):GetChecked(), true)
     equal(ctx:widget(COLOURS):GetChecked(), true)
     equal(#ctx.writes, 0)
     ctx:emit("PLAYER_ENTERING_WORLD")
     ctx:emit("PLAYER_ENTERING_WORLD")
     equal(#ctx.categories, 1)
+    equal(#ctx.allCategories, 5)
 end)
 
 test("filter checkbox uses the same restoration path as slash commands", function()
@@ -1692,10 +2070,22 @@ test("slash commands keep an open panel in sync and panel refresh does not write
     equal(ctx:widget(FILTER):GetChecked(), false)
     equal(ctx:widget(COLOURS):GetChecked(), false)
     local writes = #ctx.writes
-    ctx.categories[1].panel.OnRefresh()
+    ctx.addon.RefreshOptions()
+    ctx:flush()
     equal(#ctx.writes, writes)
     ctx:command("on")
     equal(ctx:widget(FILTER):GetChecked(), true)
+    -- Each change notifies its control once: neither a refresh nor the
+    -- control's own click replays the value (and its click sound).
+    local filter = ctx:widget(FILTER)
+    local notifications = filter.notifications
+    ctx.addon.RefreshOptions()
+    ctx:flush()
+    equal(filter.notifications, notifications)
+    ctx:click(FILTER)
+    ctx:flush()
+    equal(filter.notifications, notifications + 1)
+    equal(filter:GetChecked(), false)
 end)
 
 test("panel changes survive reload and a colour preference is editable while disabled", function()
@@ -1748,9 +2138,14 @@ test("default actions restore both preferences and diagnostic buttons print in c
     equal(ctx:widget(COLOURS):GetChecked(), true)
     ctx:command("off")
     ctx:command("colors off")
-    ctx.categories[1].panel.OnDefault()
+    -- The native Defaults button resets only the displayed page.
+    ctx:defaults("Smart Friendly Nameplates")
     equal(ctx.env.SmartFriendlyNameplatesDB.enabled, true)
+    equal(ctx.env.SmartFriendlyNameplatesDB.classColorsOnly, false)
+    ctx:defaults(ctx.addon.L.UI_PAGE_APPEARANCE)
     equal(ctx.env.SmartFriendlyNameplatesDB.classColorsOnly, true)
+    equal(ctx:widget(FILTER):GetChecked(), true)
+    equal(ctx:widget(COLOURS):GetChecked(), true)
     local messages = #ctx.messages
     ctx:click("Print status")
     assert(#ctx.messages > messages)
@@ -1783,6 +2178,9 @@ test("late settings registration retries without interrupting the filter", funct
     ctx:command("options")
     assert(ctx.messages[#ctx.messages]:find("Options > Add-ons", 1, true))
     ctx.env.Settings = ctx.settings
+    ctx:emit("PLAYER_ENTERING_WORLD")
+    equal(#ctx.categories, 0, "waits for the whole native settings API")
+    ctx.env.CreateSettingsListSectionHeaderInitializer = ctx.headerInitializer
     ctx:emit("PLAYER_ENTERING_WORLD")
     equal(#ctx.categories, 1)
 end)
@@ -1983,21 +2381,6 @@ test("old saved preferences survive migration and new defaults are filled in", f
     equal(ctx:widget(GROUP):GetChecked(), true)
     equal(ctx:widget(COMBAT):GetChecked(), true)
     equal(ctx:widget(MINIONS):GetChecked(), false)
-end)
-
-test("all options remain in a scrollable canvas and reflow on a narrower viewport", function()
-    local ctx = Context()
-    local scroll
-    for _, widget in ipairs(ctx.widgets) do
-        if widget.kind == "ScrollFrame" then scroll = widget end
-    end
-    assert(scroll and scroll.scrollChild)
-    assert(scroll.scrollChild.height > 500)
-    local height = scroll.scrollChild.height
-    scroll.scripts.OnSizeChanged(scroll, 300)
-    equal(scroll.scrollChild.width, 300)
-    assert(scroll.scrollChild.height > height)
-    assert(ctx:widget("Inspect target").point[5] < ctx:widget("Restore defaults").point[5])
 end)
 
 test("current target shows its bar immediately and previous target returns to name-only", function()
@@ -2330,85 +2713,116 @@ test("every translated locale has all keys and valid matching format placeholder
     end
 end)
 
-test("translated buttons fit a narrow panel and can wrap onto more than one line", function()
+test("custom rows measure translated text and wrap buttons within the settings list", function()
     for _, locale in ipairs(clientLocales) do
-        local ctx = Context(nil, { locale = locale })
-        local scroll
-        for _, widget in ipairs(ctx.widgets) do
-            if widget.kind == "ScrollFrame" then scroll = widget end
-        end
-        scroll.scripts.OnSizeChanged(scroll, 300)
-        for _, key in ipairs({ "UI_DEFAULTS", "UI_STATUS", "UI_INSPECT", "UI_SUBTITLE_COLOR_DEFAULT" }) do
-            local button = ctx:widget(ctx.addon.L[key])
-            assert(button.width <= 252, locale .. " button exceeds content width")
-            assert(button.height >= button:GetFontString():GetStringHeight() + 12,
-                locale .. " button clips its translated label")
-        end
-    end
-end)
-
-test("settings keep labels and controls in separate aligned columns in every locale", function()
-    for _, locale in ipairs(clientLocales) do
-        local ctx = Context(nil, { locale = locale })
-        local scroll
-        for _, widget in ipairs(ctx.widgets) do
-            if widget.kind == "ScrollFrame" then scroll = widget end
-        end
-        for _, width in ipairs({ 300, 500, 780 }) do
-            scroll.scripts.OnSizeChanged(scroll, width)
-            local column = ctx:widget(ctx.addon.L.UI_GROUP).point[4]
-            for _, widget in ipairs(ctx.widgets) do
-                if widget.kind == "CheckButton" then
-                    local row, label = widget.parent, widget.Text
-                    equal(widget.point[4], column, locale .. " checkbox column")
-                    equal(label.point[2], row, "label anchored to the setting row")
-                    assert(label.point[4] + label.width < widget.point[4], "label overlaps the checkbox")
-                    assert(row.height >= label:GetStringHeight() + 12, locale .. " clipped label")
-                    assert(widget.point[4] + widget.width <= row.width, "checkbox outside its row")
+        for _, listWidth in ipairs({ 300, 640 }) do
+            local ctx = Context(nil, { locale = locale })
+            ctx.listWidth = listWidth
+            ctx:showSettings()
+            local elementWidth = listWidth - 25
+            local wrapped = false
+            for _, element in ipairs(ctx.elements) do
+                assert(element.extent and element.extent >= 14, locale .. " custom row without height")
+                for _, button in ipairs(element.frame.sfnButtons or {}) do
+                    assert(button.point[4] >= 37, locale .. " button left of the label column")
+                    assert(button.point[4] + button.width <= elementWidth - 20, locale .. " button outside the list")
+                    equal(button.height, 22)
+                    if button.point[5] < -2 then wrapped = true end
+                end
+                local rows = math.floor((element.extent - 4 + 6) / 28)
+                if element.frame.sfnButtons then
+                    for _, button in ipairs(element.frame.sfnButtons) do
+                        assert(-button.point[5] - 2 < rows * 28, locale .. " button below its row height")
+                    end
                 end
             end
-            local default = ctx:widget(ctx.addon.L.UI_SUBTITLE_COLOR_DEFAULT)
-            assert(default.point[4] + default.width <= default.parent.width,
-                locale .. " colour default button outside its row")
+            if listWidth == 300 then
+                equal(wrapped, true, locale .. " narrow lists wrap the diagnostic buttons")
+            elseif locale == "enUS" then
+                equal(wrapped, false, "English buttons fit on one row of a wide list")
+            end
         end
     end
 end)
 
-test("setting hover shows localized help and live prerequisites; row clicks toggle once", function()
-    local ctx = Context(nil, { locale = "frFR" })
-    local L, tooltip = ctx.addon.L, ctx.env.GameTooltip
-    local check = ctx:widget(L.UI_NPC_BARS)
-    local row = check.parent
-    local highlight
-    for _, widget in ipairs(ctx.widgets) do
-        if widget.parent == row and widget.allPoints == row then highlight = widget end
+test("text rows grow on narrow lists and restrictions use the disabled font", function()
+    local ctx = Context()
+    ctx.listWidth = 640
+    ctx:showSettings()
+    local wide = {}
+    for index, element in ipairs(ctx.elements) do wide[index] = element.extent end
+    ctx.listWidth = 300
+    ctx:renderSettings()
+    local grew = false
+    for index, element in ipairs(ctx.elements) do
+        assert(element.extent >= wide[index])
+        if element.extent > wide[index] then grew = true end
+        if element.frame.sfnText and element.frame.sfnText.text == ctx.addon.L.UI_RESTRICTIONS then
+            equal(element.frame.sfnText.fontObject, "GameFontDisableSmall")
+        end
     end
-    assert(highlight)
+    equal(grew, true)
+    ctx.listWidth = 640
+    ctx.addon.RefreshOptions()
+    ctx:flush()
+    ctx.listWidth = 300
+    ctx.addon.RefreshOptions()
+    ctx:flush()
+    for _, element in ipairs(ctx.elements) do
+        if element.frame.sfnText then
+            equal(element.frame.height, element.initializer:GetExtent(), "a displayed row follows its new extent")
+        end
+    end
+end)
+
+test("metrics slash commands keep the advanced page in sync", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    local check = ctx:widget(L.UI_METRICS)
+    equal(check:GetChecked(), false)
+    ctx:command("metrics on")
+    ctx:flush()
+    equal(check:GetChecked(), true)
+    ctx:emit("PLAYER_ENTERING_WORLD")
+    ctx:command("metrics reset")
+    ctx:flush()
+    assert(ctx:hasText(string.format(L.UI_METRICS_VALUES, 0, 0, 0, 0, 0, 0)))
+    ctx:command("metrics off")
+    ctx:flush()
+    equal(check:GetChecked(), false)
+end)
+
+test("setting tooltips show localized help and live prerequisites; disabled controls ignore clicks", function()
+    local ctx = Context(nil, { locale = "frFR" })
+    local L = ctx.addon.L
+    local options = ctx.addon.GetOptions()
+    local check = ctx:widget(L.UI_NPC_BARS)
     equal(ctx:hasText(L.UI_NPC_BARS_DESC), false, "help is not printed under every setting")
-    row.scripts.OnEnter(row)
-    equal(highlight.shown, true)
-    equal(tooltip.shown, true)
-    equal(tooltip.text, L.UI_NPC_BARS)
-    equal(tooltip.owner, check, "row tooltip stays beside its control, not the panel edge")
-    equal(tooltip.lines[1], L.UI_NPC_BARS_DESC)
-    equal(tooltip.lines[2], L.UI_REQUIRES_NPCS)
-    equal(tooltip.wrap, true)
-    check.scripts.OnEnter(check)
-    row.scripts.OnLeave(row)
-    equal(tooltip.shown, true, "moving onto the control retains its tooltip")
-    equal(tooltip.owner, check, "label and control hover use the same nearby anchor")
-    ctx.addon.SetOption("includeNPCs", true)
-    equal(tooltip.lines[2], nil, "prerequisites update while the row is hovered")
-    row:Click()
-    equal(ctx.addon.GetOptions().showNPCBars, true)
-    row:Click()
-    equal(ctx.addon.GetOptions().showNPCBars, false)
-    check.scripts.OnLeave(check)
-    equal(tooltip.shown, false)
-    equal(highlight.shown, false)
-    check.scripts.OnEnter(check)
-    row:Hide()
-    equal(tooltip.shown, false, "hiding the settings clears hover help")
+    local title, body = check:Tooltip()
+    equal(title, L.UI_NPC_BARS)
+    assert(body:find(L.UI_NPC_BARS_DESC, 1, true))
+    assert(body:find(L.UI_REQUIRES_NPCS, 1, true))
+    equal(check:IsEnabled(), false)
+    check:Click()
+    equal(options.showNPCBars, false, "a disabled control ignores clicks")
+    ctx:click(L.UI_NPCS)
+    equal(check:IsEnabled(), true, "the parent setting re-evaluates its child at once")
+    title, body = check:Tooltip()
+    equal(body, L.UI_NPC_BARS_DESC, "the prerequisite disappears once met")
+    check:Click()
+    equal(options.showNPCBars, true)
+    -- Subtitle appearance depends on settings shown on other pages.
+    local brackets = ctx:widget(L.UI_SUBTITLE_BRACKETS)
+    equal(brackets:IsEnabled(), false)
+    ctx:click(L.UI_NPC_BARS)
+    equal(brackets:IsEnabled(), false, "dependents refresh on the next frame")
+    ctx:flush()
+    equal(brackets:IsEnabled(), true, "NPC titles enable subtitle appearance")
+    ctx.addon.SetOption("includeNPCs", false)
+    ctx:flush()
+    equal(brackets:IsEnabled(), false)
+    _, body = brackets:Tooltip()
+    assert(body:find(L.UI_REQUIRES_SUBTITLES, 1, true))
 end)
 
 local function NPCTooltip(title, colorblind)
@@ -2462,7 +2876,9 @@ test("name height moves an NPC's name-only layout and restores it for the target
     local reload = Context(ctx)
     equal(reload.addon.GetOptions().nameOffset, 30)
     ctx.addon.RestoreDefaults()
+    ctx:flush()
     equal(slider.value, 0)
+    equal(slider:Label(), "0")
     equal(frame.name.points[1][5], 3)
 end)
 
@@ -2823,11 +3239,18 @@ test("minion title preference follows UI dependencies, profiles, reload and defa
     local brackets = ctx:widget(L.UI_SUBTITLE_BRACKETS)
     equal(check:GetChecked(), false)
     equal(check.alpha, 0.5)
+    equal(check:IsEnabled(), false)
     ctx:click(L.UI_MINION_TITLE)
-    equal(check:GetChecked(), true, "can configure the preference before enabling minions")
+    equal(check:GetChecked(), false, "a greyed-out preference waits for minions")
+    equal(ctx.addon.GetOptions().showMinionTitle, false)
     equal(brackets.alpha, 0.5)
     ctx:click(L.UI_MINIONS)
+    ctx:flush()
     equal(check.alpha, 1)
+    equal(brackets.alpha, 0.5, "minions alone do not activate subtitles")
+    ctx:click(L.UI_MINION_TITLE)
+    ctx:flush()
+    equal(check:GetChecked(), true)
     equal(brackets.alpha, 1, "minion titles alone activate subtitle appearance")
     assert(ctx.addon.BuildReport():find(string.format(L.STATUS_MINION_TITLE, L.VALUE_YES), 1, true))
     ctx.addon.CopyProfile("global")
@@ -3076,9 +3499,13 @@ test("NPC preferences are translated, persist and return to safe defaults", func
         local ctx = Context(nil, { locale = locale })
         local L = ctx.addon.L
         equal(ctx.env.SmartFriendlyNameplatesDB.includeNPCs, false)
+        equal(ctx:widget(L.UI_NPC_TITLE):IsEnabled(), false)
         ctx:click(L.UI_NPCS)
-        ctx:click(L.UI_NPC_BARS)
         ctx:click(L.UI_NPC_TITLE)
+        ctx:click(L.UI_NPC_BARS)
+        equal(ctx:widget(L.UI_NPC_TITLE):IsEnabled(), false, "titles only apply to name-only NPCs")
+        ctx:click(L.UI_NPC_TITLE)
+        equal(ctx.env.SmartFriendlyNameplatesDB.showNPCTitle, false)
         local reload = Context(ctx, { locale = locale })
         equal(reload.env.SmartFriendlyNameplatesDB.includeNPCs, true)
         equal(reload.env.SmartFriendlyNameplatesDB.showNPCBars, true)
@@ -3173,10 +3600,14 @@ test("NPC colour preference is translated, saved and enabled by restore defaults
         local ctx = Context(nil, { locale = locale })
         equal(ctx.env.SmartFriendlyNameplatesDB.npcNameColors, true)
         ctx:click(ctx.addon.L.UI_NPC_COLORS)
+        equal(ctx.env.SmartFriendlyNameplatesDB.npcNameColors, true, "the colour waits for NPC support")
+        ctx:click(ctx.addon.L.UI_NPCS)
+        ctx:click(ctx.addon.L.UI_NPC_COLORS)
         local reload = Context(ctx, { locale = locale })
         equal(reload.env.SmartFriendlyNameplatesDB.npcNameColors, false)
         reload:click(reload.addon.L.UI_DEFAULTS)
         equal(reload.env.SmartFriendlyNameplatesDB.npcNameColors, true)
+        equal(reload.env.SmartFriendlyNameplatesDB.includeNPCs, false)
     end
 end)
 
@@ -3273,7 +3704,10 @@ test("Restore defaults only resets the active profile without changing its selec
     equal(ctx.env.SmartFriendlyNameplatesDB.showCombat, false)
     ctx.addon.SetOption("showGuild", true)
     ctx.addon.SetProfile("character")
-    ctx.categories[1].panel.OnDefault()
+    ctx.addon.SetOption("showCombat", false)
+    ctx:showSettings()
+    ctx:defaultsAll()
+    ctx:flush()
     equal(ctx.addon.GetProfile(), "character")
     equal(ctx.addon.GetOptions().showCombat, true)
     equal(ctx.env.SmartFriendlyNameplatesGlobalDB.profile.showGuild, true)
@@ -3654,124 +4088,219 @@ test("subtitle appearance applies live to addon labels and survives frame recycl
     equal(nextFrame.extraRegions[1].point[5], -2)
 end)
 
-local function SubtitlePicker(ctx)
-    -- Match native setup's synchronous callback and Classic OK's hide-before-save.
-    local picker = { shown = false }
-    function picker:Hide() self.shown = false end
-    function picker:GetColorRGB() return self.r, self.g, self.b end
-    function picker:Select(r, g, b)
-        self.r, self.g, self.b = r, g, b
-        self.swatchFunc()
-    end
-    function picker:SetupColorPickerAndShow(info)
-        self.info, self.swatchFunc, self.cancelFunc = info, info.swatchFunc, info.cancelFunc
-        self:Select(info.r, info.g, info.b)
-        self.shown = true
-    end
-    function picker:Cancel()
-        self.cancelFunc({ r = self.info.r, g = self.info.g, b = self.info.b })
-        self:Hide()
-    end
-    function picker:Okay()
-        self:Hide()
-        self.swatchFunc()
-    end
-    ctx.env.ColorPickerFrame = picker
-    for _, widget in ipairs(ctx.widgets) do
-        if widget.colorTexture and widget.parent and widget.parent.template == "UIPanelButtonTemplate" then
-            return picker, widget.parent, widget
-        end
-    end
-    error("missing subtitle colour swatch")
-end
-
-test("native subtitle picker previews all channels together, cancels and saves across reload", function()
+test("native subtitle colour swatch previews, saves across reload and keeps exact defaults", function()
     local ctx = Context()
+    local L = ctx.addon.L
     ctx:emit("PLAYER_ENTERING_WORLD")
-    ctx.addon.SetOption("showGuild", true)
+    local swatch = ctx:widget(L.UI_SUBTITLE_COLOR)
+    equal(swatch.kind, "color")
+    equal(swatch.value, "ffb3d9b3")
+    equal(swatch:IsEnabled(), false, "the colour waits for an active subtitle")
+    equal(ctx:widget(L.UI_SUBTITLE_COLOR_DEFAULT):IsEnabled(), false)
+    ctx:click(L.UI_GUILD)
     local _, frame = ctx:unit("nameplate1", { guild = "Guild" })
     ctx:emit("NAME_PLATE_UNIT_ADDED", "nameplate1")
-    local picker, button, swatch = SubtitlePicker(ctx)
-    button.scripts.OnClick()
-    equal(picker.shown, true)
-    equal(picker.info.r, 0.7)
-    equal(picker.info.g, 0.85)
-    equal(picker.info.b, 0.7)
-    equal(picker.info.hasOpacity, false)
+    ctx:flush()
+    equal(swatch:IsEnabled(), true)
+    equal(ctx:widget(L.UI_SUBTITLE_COLOR_DEFAULT):IsEnabled(), true)
     ctx.addon.SetMetricsEnabled(true)
     ctx.addon.ResetMetrics()
     local writes = #ctx.writes
     ctx.combat = true
-    picker:Select(0.123, 0.456, 0.789)
+    swatch:SetValue("ff336699")
     equal(ctx.addon.GetMetrics().fullUpdates, 1, "one reconciliation per colour change")
     equal(#ctx.writes, writes, "colour previews require no CVar writes")
-    for index, expected in ipairs({ 0.123, 0.456, 0.789 }) do
-        equal(frame.extraRegions[1].textColor[index], expected)
-        equal(swatch.colorTexture[index], expected)
+    for index, byte in ipairs({ 0x33, 0x66, 0x99 }) do
+        equal(frame.extraRegions[1].textColor[index], byte / 255)
     end
-    picker:Cancel()
-    equal(ctx.addon.GetOptions().subtitleRed, 0.7)
-    equal(frame.extraRegions[1].textColor[2], 0.85)
-    equal(swatch.colorTexture[3], 0.7)
-    button.scripts.OnClick()
-    picker:Select(0.2, 0.4, 0.6)
-    picker:Okay()
+    local notifications = swatch.notifications
+    ctx:flush()
+    equal(swatch.notifications, notifications, "the swatch's own change is not replayed")
+    for _, invalid in ipairs({ "zz", "ffgg0000", "ff12345" }) do
+        swatch:SetValue(invalid)
+        ctx:flush()
+        equal(swatch.value, "ff336699", "invalid colours are refused: " .. invalid)
+    end
+    equal(ctx.addon.GetOptions().subtitleRed, 0x33 / 255)
+    swatch:SetValue("FFB3D9B3")
+    local db = ctx.addon.GetOptions()
+    equal(db.subtitleRed, 0.7, "the default hex restores the exact default")
+    equal(db.subtitleGreen, 0.85)
+    equal(db.subtitleBlue, 0.7)
+    swatch:SetValue("ff336699")
     local reload = Context(ctx)
-    equal(reload.addon.GetOptions().subtitleRed, 0.2)
-    equal(reload.addon.GetOptions().subtitleGreen, 0.4)
-    equal(reload.addon.GetOptions().subtitleBlue, 0.6)
+    equal(reload.addon.GetOptions().subtitleRed, 0x33 / 255)
+    equal(reload.addon.GetOptions().subtitleGreen, 0x66 / 255)
+    equal(reload.addon.GetOptions().subtitleBlue, 0x99 / 255)
 end)
 
-test("colour-only defaults preserve other preferences and invalidate any pending cancel", function()
+test("subtitle colour default keeps other preferences and every reset reaches the swatch", function()
     local ctx = Context()
+    local L = ctx.addon.L
+    ctx.addon.SetOption("showGuild", true)
     ctx.addon.SetOption("subtitleSize", 18)
     ctx.addon.SetOption("subtitleOffset", 7)
     ctx.addon.SetOption("subtitleBrackets", false)
     ctx.addon.SetSubtitleColor(0.2, 0.4, 0.6)
-    local picker, button, swatch = SubtitlePicker(ctx)
-    equal(button.alpha, 0.5, "inactive subtitle colour stays editable")
-    button.scripts.OnClick()
-    picker:Select(0.7, 0.85, 0.7)
-    local staleCancel = picker.cancelFunc
-    ctx:click(ctx.addon.L.UI_SUBTITLE_COLOR_DEFAULT)
-    equal(picker.shown, false)
-    staleCancel()
+    local swatch = ctx:widget(L.UI_SUBTITLE_COLOR)
+    equal(swatch.value, "ff336699")
+    ctx:click(L.UI_SUBTITLE_COLOR_DEFAULT)
+    ctx:flush()
+    equal(swatch.value, "ffb3d9b3")
     local db = ctx.addon.GetOptions()
     equal(db.subtitleRed, 0.7)
     equal(db.subtitleGreen, 0.85)
     equal(db.subtitleBlue, 0.7)
-    equal(swatch.colorTexture[2], 0.85)
     equal(db.subtitleSize, 18)
     equal(db.subtitleOffset, 7)
     equal(db.subtitleBrackets, false)
-    equal(db.showGuild, false)
+    equal(db.showGuild, true)
+    ctx.addon.SetSubtitleColor(0.2, 0.4, 0.6)
+    ctx.addon.SetProfile("global")
+    ctx.addon.SetSubtitleColor(0, 0.2, 1)
+    ctx:flush()
+    equal(swatch.value, "ff0033ff", "profile values reach the swatch")
+    ctx.addon.SetProfile("character")
+    ctx:flush()
+    equal(swatch.value, "ff336699")
+    ctx:defaults(L.UI_PAGE_APPEARANCE)
+    ctx:flush()
+    equal(swatch.value, "ffb3d9b3", "native defaults reset the colour")
+    equal(ctx.addon.GetOptions().subtitleRed, 0.7)
+    equal(ctx.addon.GetOptions().subtitleSize, 12)
 end)
 
-test("profile switches and defaults invalidate picker callbacks without closing another addon's picker", function()
+test("the colour picker edits only the profile that opened it and ends with outside changes", function()
     local ctx = Context()
-    local picker, button = SubtitlePicker(ctx)
-    button.scripts.OnClick()
-    picker:Select(0.2, 0.4, 0.6)
-    local staleChange, staleCancel = picker.swatchFunc, picker.cancelFunc
+    local L = ctx.addon.L
+    ctx:emit("PLAYER_ENTERING_WORLD")
+    equal(ctx.pickerHooks, 1)
+    ctx.addon.SetOption("showGuild", true)
+    ctx.addon.SetSubtitleColor(0.2, 0.4, 0.6)
     ctx.addon.SetProfile("global")
-    equal(picker.shown, false)
-    ctx.addon.SetSubtitleColor(0.1, 0.3, 0.5)
-    staleChange()
-    staleCancel()
-    equal(ctx.addon.GetOptions().subtitleRed, 0.1)
+    ctx.addon.SetSubtitleColor(0, 0.2, 1)
     ctx.addon.SetProfile("character")
-    equal(ctx.addon.GetOptions().subtitleRed, 0.2)
-    button.scripts.OnClick()
-    picker:Select(0.3, 0.5, 0.7)
-    staleCancel = picker.cancelFunc
-    ctx.addon.RestoreDefaults()
-    equal(picker.shown, false)
-    staleCancel()
-    equal(ctx.addon.GetOptions().subtitleRed, 0.7)
-    button.scripts.OnClick()
-    picker.swatchFunc = function() end -- another addon takes ownership
+    local swatch, picker = ctx:widget(L.UI_SUBTITLE_COLOR), ctx.picker
+    swatch:Click()
+    equal(picker:IsShown(), true)
+    picker:SetColorRGB(1, 0, 0)
+    equal(ctx.addon.GetOptions().subtitleRed, 1, "live preview")
+    ctx:click(L.UI_PROFILE_GLOBAL)
+    equal(ctx.addon.GetProfile(), "global")
+    picker:Cancel()
+    local global = ctx.env.SmartFriendlyNameplatesGlobalDB.profile
+    equal(global.subtitleRed, 0, "Cancel never writes into another profile")
+    equal(global.subtitleGreen, 0.2)
+    equal(global.subtitleBlue, 1)
+    equal(ctx.env.SmartFriendlyNameplatesDB.subtitleRed, 1, "the preview stays in its own profile")
+
+    swatch:Click()
+    picker:SetColorRGB(0, 1, 0)
+    ctx.addon.SetProfile("character")
+    ctx:flush()
+    equal(picker:IsShown(), false, "a profile switch ends the preview")
+    equal(global.subtitleRed, 0)
+    equal(global.subtitleGreen, 1)
+
+    swatch:Click()
+    picker:SetColorRGB(0, 0, 1)
+    ctx:flush()
+    equal(picker:IsShown(), true, "the picker's own changes keep it open")
+    picker:Okay()
+    ctx:flush()
+    equal(ctx.addon.GetOptions().subtitleBlue, 1)
+    equal(ctx.addon.GetOptions().subtitleRed, 0)
+    swatch:Click()
+    picker:SetColorRGB(1, 1, 1)
+    picker:Cancel()
+    ctx:flush()
+    equal(ctx.addon.GetOptions().subtitleRed, 0, "Cancel restores the opening colour")
+    equal(swatch.value, "ff0000ff")
+
+    for _, preview in ipairs({ { 1, 0, 1 }, { 0.7, 0.85, 0.7 } }) do
+        ctx.addon.SetSubtitleColor(0, 0, 1)
+        ctx:flush()
+        swatch:Click()
+        picker:SetColorRGB(preview[1], preview[2], preview[3])
+        ctx:click(L.UI_SUBTITLE_COLOR_DEFAULT)
+        equal(picker:IsShown(), false, "the colour Default button ends the preview at once")
+        equal(ctx.addon.GetOptions().subtitleRed, 0.7)
+        ctx.addon.SetSubtitleColor(0, 0, 1)
+        ctx:flush()
+        swatch:Click()
+        picker:SetColorRGB(preview[1], preview[2], preview[3])
+        ctx:defaults(L.UI_PAGE_APPEARANCE)
+        equal(picker:IsShown(), false, "the game's Defaults end the preview, even on the default colour")
+        equal(ctx.addon.GetOptions().subtitleRed, 0.7)
+        ctx.addon.SetOption("showGuild", true)
+        ctx.addon.SetSubtitleColor(0, 0, 1)
+        ctx:flush()
+        swatch:Click()
+        picker:SetColorRGB(preview[1], preview[2], preview[3])
+        ctx:click(L.UI_DEFAULTS)
+        equal(picker:IsShown(), false, "Restore defaults ends the preview at once")
+        ctx.addon.SetOption("showGuild", true)
+        ctx.addon.SetSubtitleColor(0, 0, 1)
+        ctx:flush()
+        swatch:Click()
+        picker:SetColorRGB(preview[1], preview[2], preview[3])
+        ctx:defaultsAll()
+        equal(picker:IsShown(), false, "the game's Defaults for all settings end the preview")
+        ctx.addon.SetOption("showGuild", true)
+    end
+
+    ctx:flush()
+    swatch:Click()
+    picker:SetColorRGB(1, 0, 0)
+    local pooled = swatch
+    ctx:renderSettings()
+    equal(pooled.released, true)
+    equal(picker:IsShown(), false, "a released swatch row ends the preview")
+    swatch = ctx:widget(L.UI_SUBTITLE_COLOR)
+    -- Blizzard pools the row: it may return for another colour setting, then for ours.
+    local other = { value = "ff00ff00" }
+    function other:GetValue() return self.value end
+    function other:SetValue(value) self.value = value end
+    pooled.setting = other
+    pooled:Click()
+    pooled:Release()
+    equal(picker:IsShown(), true, "another setting's picker survives the pooled row's release")
+    picker:Hide()
+    pooled.setting = swatch.setting
+    pooled:Click()
+    equal(picker:IsShown(), true)
+    pooled:Release()
+    equal(picker:IsShown(), false, "the release hook still works when the row returns")
+
+    swatch:Click()
+    picker:SetupColorPickerAndShow({ r = 0, g = 0, b = 0, swatchFunc = function() end })
     ctx.addon.SetProfile("global")
-    equal(picker.shown, true)
+    ctx:flush()
+    equal(picker:IsShown(), true, "another addon's picker stays open")
+end)
+
+test("a greyed-out subtitle colour neither opens the picker nor saves edits", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    ctx:emit("PLAYER_ENTERING_WORLD")
+    ctx.addon.SetSubtitleColor(0.2, 0.4, 0.6)
+    local swatch, picker = ctx:widget(L.UI_SUBTITLE_COLOR), ctx.picker
+    equal(swatch:IsEnabled(), false)
+    swatch:Click()
+    equal(picker:IsShown(), false, "Blizzard's swatch has no disabled state; the addon closes it")
+    swatch:SetValue("ff112233")
+    ctx:flush()
+    equal(swatch.value, "ff336699")
+    equal(ctx.addon.GetOptions().subtitleRed, 0.2)
+    swatch:SetValue("ffb3d9b3")
+    equal(ctx.addon.GetOptions().subtitleRed, 0.7, "defaults still apply while greyed out")
+    ctx:click(L.UI_GUILD)
+    ctx:flush()
+    swatch:Click()
+    equal(picker:IsShown(), true)
+    ctx:click(L.UI_GUILD)
+    ctx:flush()
+    equal(picker:IsShown(), false, "losing the last subtitle ends the preview")
 end)
 
 test("numeric preferences reject invalid values and repair malformed saved data", function()
@@ -3939,11 +4468,13 @@ test("new controls use live profile values and render localized effective states
         equal(ctx.addon.GetOptions().showMouseover, true)
         ctx:click(L.UI_METRICS)
         equal(ctx.addon.MetricsEnabled(), true)
-        local slider
-        for _, widget in ipairs(ctx.widgets) do
-            if widget.kind == "Slider" and widget.minimum == 8 and widget.maximum == 24 then slider = widget end
-        end
-        assert(slider)
+        local slider = ctx:slider(L.UI_SUBTITLE_SIZE)
+        equal(slider.minimum, 8)
+        equal(slider.maximum, 24)
+        slider:SetValue(16)
+        equal(ctx.addon.GetOptions().subtitleSize, 12, "subtitle size waits for an active subtitle")
+        ctx:click(L.UI_GUILD)
+        ctx:flush()
         slider:SetValue(16)
         equal(ctx.addon.GetOptions().subtitleSize, 16)
         ctx.cvars.nameplateShowFriendlyPlayers = "0"
@@ -4318,12 +4849,17 @@ test("localized name size slider shows its prerequisites and changes only names"
         local L = ctx.addon.L
         local slider = ctx:slider(L.UI_NAME_SIZE)
         equal(slider.alpha, 0.5)
-        slider.scripts.OnEnter(slider)
-        equal(ctx.env.GameTooltip.lines[1], L.UI_CUSTOM_NAME_SIZE_DESC)
-        equal(ctx.env.GameTooltip.lines[2], L.UI_REQUIRES_NAME_SIZE)
+        local title, body = slider:Tooltip()
+        equal(title, L.UI_NAME_SIZE)
+        equal(body:find(L.UI_CUSTOM_NAME_SIZE_DESC, 1, true), 1)
+        assert(body:find(L.UI_REQUIRES_NAME_SIZE, 1, true), locale .. " prerequisite in the tooltip")
         slider:SetValue(19)
+        equal(ctx.addon.GetOptions().nameSize, 12, locale .. " a greyed-out slider ignores input")
         ctx:click(L.UI_CUSTOM_NAME_SIZE)
+        ctx:flush()
         equal(slider.alpha, 1)
+        equal(select(2, slider:Tooltip()), L.UI_CUSTOM_NAME_SIZE_DESC, "a met prerequisite is not repeated")
+        slider:SetValue(19)
         equal(ctx.addon.GetOptions().nameSize, 19)
         equal(ctx.addon.GetOptions().subtitleSize, 12)
         assert(ctx.addon.BuildReport():find(string.format(L.STATUS_NAME_SIZE, L.VALUE_YES, 19), 1, true))
@@ -4445,41 +4981,100 @@ end)
 test("distance sliders show live values and disable in combat in all locales", function()
     for _, locale in ipairs(clientLocales) do
         local ctx = Context(nil, { locale = locale })
-        local L, distanceSliders = ctx.addon.L, {}
-        for _, widget in ipairs(ctx.widgets) do
-            if widget.kind == "Slider" and widget.minimum == 1 and widget.maximum == 45 then
-                distanceSliders[#distanceSliders + 1] = widget
-            end
+        local L = ctx.addon.L
+        local distanceSliders = { ctx:slider(L.UI_DISTANCE_ALL), ctx:slider(L.UI_DISTANCE_PLAYERS) }
+        for _, slider in ipairs(distanceSliders) do
+            equal(slider.minimum, 1)
+            equal(slider.maximum, 45)
         end
-        equal(#distanceSliders, 2)
         equal(distanceSliders[1]:GetValue(), 45)
         equal(distanceSliders[2]:GetValue(), 40)
         distanceSliders[1]:SetValue(35)
         equal(ctx.cvars.nameplateMaxDistance, "35")
         equal(ctx.cvars.nameplatePlayerMaxDistance, "40.000000")
+        ctx:flush()
+        equal(distanceSliders[1]:GetValue(), 35)
+        equal(distanceSliders[1]:Label(), "35")
         ctx.combat = true
         ctx:emit("PLAYER_REGEN_DISABLED")
+        ctx:flush()
         equal(distanceSliders[1]:IsEnabled(), false)
         equal(ctx:widget(L.UI_DISTANCE_RESTORE):IsEnabled(), false)
         assert(ctx:hasText(L.UI_DISTANCE_COMBAT))
+        distanceSliders[1]:SetValue(20)
+        equal(ctx.cvars.nameplateMaxDistance, "35", "combat blocks distance edits")
         ctx.combat = false
         ctx:emit("PLAYER_REGEN_ENABLED")
-        equal(distanceSliders[1]:IsEnabled(), true)
+        equal(ctx:widget(L.UI_DISTANCE_ALL):IsEnabled(), true)
         ctx:click(L.UI_DISTANCE_RESTORE)
-        equal(distanceSliders[1]:GetValue(), 45)
+        equal(ctx:widget(L.UI_DISTANCE_ALL):GetValue(), 45)
         ctx.cvars.nameplateMaxDistance = "100"
         local writes = #ctx.writes
         ctx:emit("CVAR_UPDATE", "nameplateMaxDistance")
-        equal(distanceSliders[1].maximum, 45)
-        equal(distanceSliders[1]:GetValue(), 45)
+        ctx:flush()
+        equal(distanceSliders[1]:GetValue(), 45, "the thumb stays within the slider")
+        equal(distanceSliders[1]:Label(), "45")
         equal(ctx.cvars.nameplateMaxDistance, "100")
         equal(#ctx.writes, writes, "an earlier test value is not overwritten on refresh")
-        assert(ctx:hasText(L.UI_DISTANCE_OUT_OF_RANGE))
+        assert(ctx:hasText(string.format(L.UI_DISTANCE_OUT_OF_RANGE, 100)), "the status shows the stored value")
         ctx.cvars.nameplatePlayerMaxDistance = nil
         ctx:emit("CVAR_UPDATE", "nameplatePlayerMaxDistance")
+        ctx:flush()
         equal(distanceSliders[2]:IsEnabled(), false)
         assert(ctx:hasText(L.UI_DISTANCE_UNAVAILABLE))
     end
+end)
+
+local function DistanceStatusRow(ctx, title)
+    ctx:showSettings()
+    ctx:flush()
+    local initializers = ctx:page(ctx.addon.L.UI_PAGE_ADVANCED).layout.initializers
+    for index, initializer in ipairs(initializers) do
+        if initializer.kind == "slider" and initializer:GetName() == title then
+            for _, element in ipairs(ctx.elements) do
+                if element.initializer == initializers[index + 1] then return element.frame.sfnText.text end
+            end
+        end
+    end
+    error("missing distance status: " .. title)
+end
+
+test("an out-of-range distance stays visible beside combat and error states", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    ctx.cvars.nameplateMaxDistance = "80"
+    ctx:emit("PLAYER_ENTERING_WORLD")
+    local outside = string.format(L.UI_DISTANCE_OUT_OF_RANGE, 80)
+    equal(DistanceStatusRow(ctx, L.UI_DISTANCE_ALL), outside)
+    equal(DistanceStatusRow(ctx, L.UI_DISTANCE_PLAYERS), L.UI_DISTANCE_STORED)
+    ctx.env.C_CVar.SetCVar = function() error("blocked") end
+    ctx:slider(L.UI_DISTANCE_ALL):SetValue(40)
+    equal(DistanceStatusRow(ctx, L.UI_DISTANCE_ALL), L.UI_DISTANCE_ERROR .. "\n" .. outside)
+    ctx.combat = true
+    ctx:emit("PLAYER_REGEN_DISABLED")
+    equal(DistanceStatusRow(ctx, L.UI_DISTANCE_ALL), L.UI_DISTANCE_COMBAT .. "\n" .. outside)
+end)
+
+test("distance labels follow the thumb and the status follows every stored change", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    ctx.cvars.nameplateMaxDistance = "40.000000"
+    ctx:emit("PLAYER_ENTERING_WORLD")
+    local slider = ctx:slider(L.UI_DISTANCE_ALL)
+    equal(slider:Label(), "40")
+    slider:SetValue(39)
+    equal(slider:Label(), "39", "the label is formatted before the setting changes")
+    equal(ctx.cvars.nameplateMaxDistance, "39")
+    ctx:flush()
+    equal(slider:Label(), "39")
+    for _, stored in ipairs({ "60", "100" }) do
+        ctx.cvars.nameplateMaxDistance = stored
+        ctx:emit("CVAR_UPDATE", "nameplateMaxDistance")
+        ctx:flush()
+        equal(slider:GetValue(), 45)
+        assert(ctx:hasText(string.format(L.UI_DISTANCE_OUT_OF_RANGE, tonumber(stored))), stored)
+    end
+    equal(ctx:hasText(string.format(L.UI_DISTANCE_OUT_OF_RANGE, 60)), false, "an unmoved thumb still updates the status")
 end)
 
 local function EnterZone(ctx, kind)
@@ -4631,32 +5226,42 @@ test("unavailable or protected instance information keeps the outside behaviour"
     end
 end)
 
-test("dungeon and raid choices act as radio buttons and apply immediately", function()
+test("dungeon and raid display is a native dropdown that applies immediately", function()
     local ctx = Context()
     local L = ctx.addon.L
     EnterZone(ctx, "party")
-    local bars, names, game = ctx:widget(L.UI_INSTANCE_BARS), ctx:widget(L.UI_INSTANCE_NAMES),
-        ctx:widget(L.UI_INSTANCE_GAME)
-    equal(bars.checked, true)
-    equal(names.checked, false)
-    equal(game.checked, false)
-    ctx:click(L.UI_INSTANCE_NAMES)
+    local dropdown = ctx:widget(L.UI_INSTANCE_MODE)
+    equal(dropdown.kind, "dropdown")
+    local choices = dropdown:Options()
+    equal(#choices, 3)
+    for index, mode in ipairs({ "bars", "names", "game" }) do
+        equal(choices[index].value, mode)
+        equal(choices[index].label, L["UI_INSTANCE_" .. mode:upper()])
+        equal(choices[index].tooltip, L["UI_INSTANCE_" .. mode:upper() .. "_DESC"])
+    end
+    equal(dropdown:GetValue(), "bars")
+    local title, body = dropdown:Tooltip()
+    equal(title, L.UI_INSTANCE_MODE)
+    equal(body, L.UI_INSTANCE_HELP)
+    dropdown:SetValue("names")
     equal(ctx.addon.GetOptions().instanceMode, "names")
-    equal(names.checked, true)
-    equal(bars.checked, false)
+    equal(dropdown:GetValue(), "names")
     equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
-    ctx:click(L.UI_INSTANCE_NAMES)
-    equal(names.checked, true, "clicking the selected choice keeps it selected")
-    equal(ctx.addon.GetOptions().instanceMode, "names")
-    ctx:click(L.UI_INSTANCE_GAME)
-    equal(game.checked, true)
-    equal(names.checked, false)
+    dropdown:SetValue("game")
     equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "the player's original value")
-    ctx:click(L.UI_INSTANCE_BARS)
-    equal(bars.checked, true)
-    assert(ctx:hasText(L.UI_INSTANCE_HELP))
+    dropdown:SetValue("hide")
+    ctx:flush()
+    equal(ctx.addon.GetOptions().instanceMode, "game")
+    equal(dropdown:GetValue(), "game", "an unknown mode is refused and the dropdown follows")
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx:flush()
+    equal(dropdown:GetValue(), "names", "slash and profile changes reach the dropdown")
     ctx.addon.SetOption("enabled", false)
-    equal(names.alpha, 0.5, "dimmed while filtering is disabled")
+    ctx:flush()
+    equal(dropdown.alpha, 0.5, "dimmed while filtering is disabled")
+    assert(select(2, dropdown:Tooltip()):find(L.UI_REQUIRES_FILTERING, 1, true))
+    dropdown:SetValue("bars")
+    equal(ctx.addon.GetOptions().instanceMode, "names")
     ctx.addon.RestoreDefaults()
     equal(ctx.addon.GetOptions().instanceMode, "bars")
 end)

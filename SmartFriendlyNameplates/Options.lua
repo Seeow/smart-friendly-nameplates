@@ -1,387 +1,563 @@
 -- SPDX-License-Identifier: MIT
+-- Native settings pages under Options > Add-ons. Controls are Blizzard's own;
+-- custom rows (texts and buttons) use this addon's templates, never Blizzard's
+-- pooled frames, so recycled rows cannot carry our changes into the game's pages.
 local _, addon = ...
 local L = addon.L
 local TITLE = "Smart Friendly Nameplates"
-local panel, category, content, scroll, state, ruleSummary, metricsState
-local checks, rows = {}, {}
-local choices = {}
-local sliders = {}
-local distanceRows, restoreDistances = {}, nil
-local subtitleColor, colorPickerSession
-local buttonRow
-local globalProfile, profileState
-local metricsCheck, copyGlobal, copyCharacter
-local refreshing = false
+local VARIABLE = "SmartFriendlyNameplates_"
+local STATE = VARIABLE .. "State"
+local TEXT_TEMPLATE = "SmartFriendlyNameplatesSettingsTextTemplate"
+local BUTTONS_TEMPLATE = "SmartFriendlyNameplatesSettingsButtonsTemplate"
+-- Native rows place labels at 37 px and controls at the row centre minus 80 px.
+local LABEL_LEFT, CONTROL_OFFSET, RIGHT_MARGIN = 37, -80, 20
+local LIST_PADDING, DEFAULT_LIST_WIDTH = 25, 640
+local BUTTON_HEIGHT, BUTTON_GAP, BUTTON_PADDING = 22, 8, 24
+local REQUIREMENT_COLOR = "|cffff6060"
+
+local category
+local entries = {}
+local stateSetting, stateVersion = nil, 0
+local activeElements = {}
+local measure
+local refreshQueued = false
 local report
-local hoveredRow, tooltipOwner
+local colorSetting, picker
+local hookedSwatches = setmetatable({}, { __mode = "k" })
+local CALLBACK_OWNER = {}
 
-local function Text(template, text, left, spacing)
-    local label = content:CreateFontString(nil, "ARTWORK", template)
-    label:SetJustifyH("LEFT")
-    label:SetText(text)
-    rows[#rows + 1] = { label = label, left = left or 24, spacing = spacing or 16 }
-    return label
+local function Round(value)
+    return math.floor(value + 0.5)
 end
 
-local function Section(title)
-    Text("GameFontHighlightLarge", title)
-    rows[#rows].section = true
+local function TextOf(value)
+    if type(value) == "function" then value = value() end
+    return type(value) == "string" and value or ""
 end
 
-local function ShowTooltip(row, owner)
-    if hoveredRow and hoveredRow ~= row then hoveredRow.highlight:Hide() end
-    row.highlight:Show()
-    hoveredRow, tooltipOwner = row, owner
-    -- The row spans the panel; anchor label hover beside its control instead.
-    local anchor = owner == row.frame and (row.check or row.slider or row.color) or owner
-    GameTooltip:SetOwner(anchor, "ANCHOR_RIGHT")
-    GameTooltip:SetText(row.title, 1, 0.82, 0, 1, true)
-    if row.description then GameTooltip:AddLine(row.description, 1, 1, 1, true) end
+-- Prerequisites disable the native control and explain why in its tooltip.
+local function Filtering(options) return options.enabled end
+local function Minions(options) return options.includeMinions end
+local function NPCs(options) return options.includeNPCs end
+local function NPCNames(options) return options.includeNPCs and not options.showNPCBars end
+local function Subtitles(options)
+    return options.showGuild or (Minions(options) and options.showMinionTitle)
+        or (NPCNames(options) and options.showNPCTitle)
+end
+
+local REQUIRES = {
+    filtering = { test = Filtering, text = L.UI_REQUIRES_FILTERING },
+    minions = { test = Minions, text = L.UI_REQUIRES_MINIONS },
+    npcs = { test = NPCs, text = L.UI_REQUIRES_NPCS },
+    npcNames = { test = NPCNames, text = L.UI_REQUIRES_NPC_NAMES },
+    nameSize = { test = function(options) return options.enabled and options.customNameSize end,
+        text = L.UI_REQUIRES_NAME_SIZE },
+    nameOffset = { test = Filtering, text = L.UI_REQUIRES_NAME_OFFSET },
+    levels = { test = function(options) return options.enabled and options.showLevel end,
+        text = L.UI_REQUIRES_LEVEL_SIZE },
+    subtitles = { test = Subtitles, text = L.UI_REQUIRES_SUBTITLES },
+}
+
+local function Met(requirement)
     local options = addon.GetOptions()
-    if options and row.applies and not row.applies(options) and row.dependency then
-        GameTooltip:AddLine(row.dependency, 1, 0.82, 0, true)
+    return options ~= nil and requirement.test(options) and true or false
+end
+
+local function Help(description, requirement)
+    if not requirement then return description end
+    return function()
+        if Met(requirement) then return description or "" end
+        local note = REQUIREMENT_COLOR .. requirement.text .. "|r"
+        return description and (description .. "\n\n" .. note) or note
     end
+end
+
+local function Require(initializer, requirement)
+    if not requirement then return end
+    initializer:AddModifyPredicate(function() return Met(requirement) end)
+    -- Prerequisites can live on another page; one shared notification lets
+    -- every displayed control re-evaluate after any change.
+    initializer:AddEvaluateStateCVar(STATE)
+end
+
+-- Proxy settings read the active profile live. The last value seen lets a
+-- refresh notify only controls whose value changed elsewhere (slash commands,
+-- profile switches, restored defaults), without replaying the user's own click.
+local function Register(page, key, variableType, name, default, read, write)
+    local entry = { read = read }
+    entry.setting = Settings.RegisterProxySetting(page, VARIABLE .. key, variableType, name, default, read,
+        function(value)
+            entry.last = value
+            write(value)
+        end)
+    entry.last = read()
+    entries[#entries + 1] = entry
+    return entry.setting
+end
+
+local function OptionReader(key)
+    local default = addon.DEFAULTS[key]
+    return function()
+        local options = addon.GetOptions()
+        local value = options and options[key]
+        if value == nil then return default end
+        return value
+    end
+end
+
+local function Checkbox(page, key, name, description, requirement, parent)
+    local setting = Register(page, key, Settings.VarType.Boolean, name, addon.DEFAULTS[key], OptionReader(key),
+        function(value) addon.SetOption(key, value) end)
+    local initializer = Settings.CreateCheckbox(page, setting, Help(description, requirement))
+    if parent then initializer:SetParentInitializer(parent) end
+    Require(initializer, requirement)
+    return initializer
+end
+
+local function SliderOptions(minimum, maximum, formatter)
+    local options = Settings.CreateSliderOptions(minimum, maximum, 1)
+    local labels = MinimalSliderWithSteppersMixin and MinimalSliderWithSteppersMixin.Label
+    if labels and options.SetLabelFormatter then
+        options:SetLabelFormatter(labels.Right, formatter or function(value) return tostring(Round(value)) end)
+    end
+    return options
+end
+
+local function Slider(page, key, name, minimum, maximum, description, requirement, parent)
+    local setting = Register(page, key, Settings.VarType.Number, name, addon.DEFAULTS[key], OptionReader(key),
+        function(value) addon.SetOption(key, Round(value)) end)
+    local initializer = Settings.CreateSlider(page, setting, SliderOptions(minimum, maximum),
+        Help(description, requirement))
+    if parent then initializer:SetParentInitializer(parent) end
+    Require(initializer, requirement)
+    return initializer
+end
+
+local function Header(layout, name, tooltip)
+    layout:AddInitializer(CreateSettingsListSectionHeaderInitializer(name, tooltip))
+end
+
+-- The native colour swatch stores ARGB hexadecimal text.
+local function Byte(value) return Round(value * 255) end
+
+local function ColorHex(r, g, b)
+    return string.format("ff%02x%02x%02x", Byte(r), Byte(g), Byte(b))
+end
+
+local function ReadSubtitleColor()
+    local options = addon.GetOptions() or addon.DEFAULTS
+    return ColorHex(options.subtitleRed, options.subtitleGreen, options.subtitleBlue)
+end
+
+local function DefaultColorHex()
+    local defaults = addon.DEFAULTS
+    return ColorHex(defaults.subtitleRed, defaults.subtitleGreen, defaults.subtitleBlue)
+end
+
+-- Blizzard's swatch sends every picker callback, Cancel included, to whichever
+-- profile is active when it arrives. A picker session remembers the profile
+-- it edits and the last colour it wrote.
+local function OwnsPicker(session)
+    return session ~= nil and ColorPickerFrame ~= nil and ColorPickerFrame.swatchFunc == session.swatchFunc
+end
+
+local function ClosePicker()
+    local session = picker
+    picker = nil
+    -- Never close a picker that another addon has opened since.
+    if OwnsPicker(session) and ColorPickerFrame:IsShown() then ColorPickerFrame:Hide() end
+end
+
+-- A released row can be reused for another colour setting while the picker
+-- still calls back through its swatch: end the preview first.
+local function OnSwatchReleased(control)
+    if picker and picker.control == control then ClosePicker() end
+end
+
+local function OnPickerShown(frame, info)
+    local swatch = type(info) == "table" and info.swatch
+    local control = type(swatch) == "table" and type(swatch.GetParent) == "function" and swatch:GetParent()
+    if type(control) ~= "table" or type(control.GetSetting) ~= "function" then return end
+    local ok, setting = pcall(control.GetSetting, control)
+    if not ok or setting ~= colorSetting then return end
+    picker = nil
+    if not Met(REQUIRES.subtitles) then
+        -- The swatch has no disabled state: a greyed-out colour does not open.
+        frame:Hide()
+        return
+    end
+    picker = { swatchFunc = info.swatchFunc, options = addon.GetOptions(), hex = ReadSubtitleColor(),
+        control = control }
+    if not hookedSwatches[control] and type(control.Release) == "function" then
+        hookedSwatches[control] = true
+        pcall(hooksecurefunc, control, "Release", OnSwatchReleased)
+    end
+end
+
+local function WriteSubtitleColor(hex)
+    if OwnsPicker(picker) and picker.options ~= addon.GetOptions() then return addon.RefreshOptions() end
+    if type(hex) ~= "string" or not hex:match("^%x%x%x%x%x%x%x%x$") then return addon.RefreshOptions() end
+    hex = hex:lower()
+    if hex == DefaultColorHex() then
+        -- Keep the exact defaults rather than their 8-bit approximation. They
+        -- stay available while the colour is greyed out.
+        local defaults = addon.DEFAULTS
+        addon.SetSubtitleColor(defaults.subtitleRed, defaults.subtitleGreen, defaults.subtitleBlue)
+    elseif not Met(REQUIRES.subtitles) then
+        return addon.RefreshOptions()
+    elseif hex ~= ReadSubtitleColor() then
+        addon.SetSubtitleColor(tonumber(hex:sub(3, 4), 16) / 255, tonumber(hex:sub(5, 6), 16) / 255,
+            tonumber(hex:sub(7, 8), 16) / 255)
+    end
+    if picker then picker.hex = ReadSubtitleColor() end
+end
+
+-- Custom rows ---------------------------------------------------------------
+
+local function ElementWidth()
+    local list = SettingsPanel and SettingsPanel.Container and SettingsPanel.Container.SettingsList
+    local box = list and list.ScrollBox
+    local width = box and box.GetWidth and box:GetWidth()
+    if type(width) ~= "number" or width < 200 then width = DEFAULT_LIST_WIDTH end
+    return width - LIST_PADDING
+end
+
+local function Measure(text, font, width)
+    if not measure then
+        local holder = CreateFrame("Frame")
+        holder:Hide()
+        measure = holder:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        measure:SetJustifyH("LEFT")
+        measure:SetWordWrap(true)
+    end
+    measure:SetFontObject(font)
+    measure:SetWidth(math.max(1, width or 10000))
+    measure:SetText(text)
+    return measure:GetStringHeight(), measure:GetStringWidth()
+end
+
+local function Track(initializer, frame) activeElements[frame] = initializer end
+local function Release(_, frame) activeElements[frame] = nil end
+
+local function UpdateText(frame, initializer)
+    frame.sfnText:SetText(TextOf(initializer.data.text))
+    -- The list keeps a displayed row's frame at its old height: resize it with
+    -- the extent the list now uses for its position.
+    frame:SetHeight(initializer:GetExtent())
+end
+
+local function InitText(initializer, frame)
+    local label = frame.sfnText
+    if not label then
+        label = frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+        label:SetJustifyH("LEFT")
+        label:SetJustifyV("TOP")
+        label:SetWordWrap(true)
+        frame.sfnText = label
+    end
+    label:SetFontObject(initializer.data.font)
+    label:ClearAllPoints()
+    label:SetPoint("TOPLEFT", frame, "TOPLEFT", LABEL_LEFT, -2)
+    label:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -RIGHT_MARGIN, -2)
+    UpdateText(frame, initializer)
+    Track(initializer, frame)
+end
+
+local function Text(layout, text, font)
+    local initializer = Settings.CreateElementInitializer(TEXT_TEMPLATE,
+        { name = "", text = text, font = font or "GameFontHighlightSmall" })
+    -- The list asks again after each refresh, so changing texts keep their room.
+    initializer.GetExtent = function(self)
+        local height = Measure(TextOf(self.data.text), self.data.font, ElementWidth() - LABEL_LEFT - RIGHT_MARGIN)
+        return math.max(14, math.ceil(height) + 4)
+    end
+    initializer.InitFrame = InitText
+    initializer.Resetter = Release
+    layout:AddInitializer(initializer)
+    return initializer
+end
+
+-- Buttons wrap onto further lines when translated labels do not fit.
+local function ArrangeButtons(data, width)
+    local left = data.column == "control" and math.floor(width / 2) + CONTROL_OFFSET or LABEL_LEFT
+    local available = math.max(32, width - left - RIGHT_MARGIN)
+    local places, x, row = {}, 0, 0
+    for index, entry in ipairs(data.buttons) do
+        local _, textWidth = Measure(entry.text, "GameFontNormal")
+        local buttonWidth = math.min(available, math.max(96, math.ceil(textWidth) + BUTTON_PADDING))
+        if x > 0 and x + buttonWidth > available then x, row = 0, row + 1 end
+        places[index] = { x = left + x, y = row * (BUTTON_HEIGHT + 6), width = buttonWidth }
+        x = x + buttonWidth + BUTTON_GAP
+    end
+    return places, row + 1
+end
+
+local function ButtonEnabled(entry)
+    return entry.enabled == nil or entry.enabled() == true
+end
+
+local function UpdateButtons(frame, initializer)
+    for index, entry in ipairs(initializer.data.buttons) do
+        frame.sfnButtons[index]:SetEnabled(ButtonEnabled(entry))
+    end
+end
+
+local function ButtonTooltip(button)
+    local entry = button.sfnEntry
+    if not entry then return end
+    GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
+    GameTooltip:SetText(entry.text, 1, 1, 1, 1, true)
+    local tooltip = TextOf(entry.tooltip)
+    if tooltip ~= "" then GameTooltip:AddLine(tooltip, 1, 0.82, 0, true) end
     GameTooltip:Show()
 end
 
-local function RowHover(row, widget)
-    widget:SetScript("OnEnter", function(self) ShowTooltip(row, self) end)
-    local function Clear()
-        if hoveredRow ~= row then return end
-        row.highlight:Hide()
-        hoveredRow, tooltipOwner = nil, nil
-        GameTooltip:Hide()
-    end
-    widget:SetScript("OnLeave", function()
-        if tooltipOwner == widget then Clear() end
-    end)
-    widget:SetScript("OnHide", Clear)
-end
-
-local function SettingRow(title, description, applies, dependency)
-    local frame = CreateFrame("Button", nil, content)
-    local highlight = frame:CreateTexture(nil, "BACKGROUND")
-    highlight:SetAllPoints(frame)
-    highlight:SetColorTexture(1, 1, 1, 0.08)
-    highlight:Hide()
-    local row = { frame = frame, highlight = highlight, title = title,
-        description = description, applies = applies, dependency = dependency }
-    RowHover(row, frame)
-    rows[#rows + 1] = row
-    return row
-end
-
-local function Checkbox(key, title, description, callback, applies, dependency)
-    local row = SettingRow(title, description, applies, dependency)
-    local check = CreateFrame("CheckButton", nil, row.frame, "UICheckButtonTemplate")
-    check.Text:SetText(title)
-    check.Text:SetFontObject("GameFontNormal")
-    check.Text:SetJustifyH("LEFT")
-    check.Text:ClearAllPoints()
-    check:SetScript("OnClick", function(self)
-        local checked = not not self:GetChecked()
-        if callback then callback(checked) else addon.SetOption(key, checked) end
-    end)
-    row.check, row.label = check, check.Text
-    row.frame:SetScript("OnClick", function() check:Click() end)
-    RowHover(row, check)
-    if key then checks[key] = check end
-    return check
-end
-
--- One row per value of an exclusive preference, refreshed like radio buttons.
-local function Choice(key, value, title, description, applies, dependency)
-    local check = Checkbox(nil, title, description, function()
-        addon.SetOption(key, value)
-        -- Clicking the selected row toggles the button; always resync it.
-        addon.RefreshOptions()
-    end, applies, dependency)
-    choices[#choices + 1] = { check = check, key = key, value = value }
-    return check
-end
-
-local function Slider(key, title, minimum, maximum, step, applies, description, requires)
-    local row = SettingRow(title, description or L.UI_SUBTITLES_HELP, applies, requires or L.UI_REQUIRES_SUBTITLES)
-    local label = row.frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    label:SetJustifyH("LEFT")
-    label:SetText(title)
-    local slider = CreateFrame("Slider", nil, row.frame, "OptionsSliderTemplate")
-    slider:SetMinMaxValues(minimum, maximum)
-    slider:SetValueStep(step)
-    slider:SetObeyStepOnDrag(true)
-    -- Anonymous template regions are named in modern clients. Our own label
-    -- also handles older template shapes without relying on generated globals.
-    if slider.Low then slider.Low:SetText(tostring(minimum)) end
-    if slider.High then slider.High:SetText(tostring(maximum)) end
-    if slider.Text then slider.Text:SetText("") end
-    slider:SetScript("OnValueChanged", function(_, value)
-        if refreshing then return end
-        local rounded = math.floor(value / step + 0.5) * step
-        addon.SetOption(key, rounded)
-    end)
-    row.slider, row.label, row.key, row.step = slider, label, key, step
-    row.value = row.frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.value:SetPoint("BOTTOM", slider, "TOP", 0, 3)
-    RowHover(row, slider)
-    sliders[#sliders + 1] = row
-end
-
-local function DistanceSlider(name, title, description)
-    local row = SettingRow(title, description .. "\n" .. name)
-    local label = row.frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    label:SetJustifyH("LEFT")
-    label:SetText(title)
-    local slider = CreateFrame("Slider", nil, row.frame, "OptionsSliderTemplate")
-    slider:SetMinMaxValues(1, 45)
-    slider:SetValueStep(1)
-    slider:SetObeyStepOnDrag(true)
-    if slider.Low then slider.Low:SetText("1") end
-    if slider.High then slider.High:SetText("45") end
-    if slider.Text then slider.Text:SetText("") end
-    slider:SetScript("OnValueChanged", function(_, value)
-        if refreshing then return end
-        local rounded = math.floor(value + 0.5)
-        if rounded >= 1 and rounded <= 45 then addon.SetDistanceCVar(name, rounded)
-        else addon.RefreshOptions() end
-    end)
-    row.slider, row.label, row.cvar = slider, label, name
-    row.value = row.frame:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-    row.value:SetPoint("BOTTOM", slider, "TOP", 0, 3)
-    RowHover(row, slider)
-    row.status = Text("GameFontHighlightSmall", "", 40, 8)
-    distanceRows[#distanceRows + 1] = row
-end
-
-local function SubtitleColor(applies)
-    local row = SettingRow(L.UI_SUBTITLE_COLOR, L.UI_SUBTITLES_HELP, applies, L.UI_REQUIRES_SUBTITLES)
-    local button = CreateFrame("Button", nil, row.frame, "UIPanelButtonTemplate")
-    button:SetSize(32, 24)
-    local swatch = button:CreateTexture(nil, "OVERLAY")
-    swatch:SetPoint("TOPLEFT", button, "TOPLEFT", 5, -5)
-    swatch:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -5, 5)
-    local label = row.frame:CreateFontString(nil, "ARTWORK", "GameFontNormal")
-    label:SetJustifyH("LEFT")
-    label:SetText(L.UI_SUBTITLE_COLOR)
-    local default = CreateFrame("Button", nil, row.frame, "UIPanelButtonTemplate")
-    default:SetText(L.UI_SUBTITLE_COLOR_DEFAULT)
-    local defaultLabel = default:GetFontString()
-    defaultLabel:SetWordWrap(true)
-    default:SetScript("OnClick", function()
-        local session = colorPickerSession
-        colorPickerSession = nil
-        if session and session.picker.swatchFunc == session.onChanged then session.picker:Hide() end
-        local defaults = addon.DEFAULTS
-        addon.SetSubtitleColor(defaults.subtitleRed, defaults.subtitleGreen, defaults.subtitleBlue)
-    end)
-    row.color, row.swatch, row.label = button, swatch, label
-    row.default, row.defaultLabel, row.defaultWidth = default, defaultLabel, defaultLabel:GetStringWidth() + 24
-    subtitleColor = row
-    row.frame:SetScript("OnClick", function() button:Click() end)
-    RowHover(row, button)
-    RowHover(row, default)
-    button:SetScript("OnClick", function()
-        local options = addon.GetOptions()
-        if not options then return end
-        local r, g, b = options.subtitleRed, options.subtitleGreen, options.subtitleBlue
-        local picker = ColorPickerFrame
-        local session = { options = options, picker = picker, r = r, g = g, b = b }
-        local function Apply(red, green, blue)
-            if colorPickerSession ~= session or addon.GetOptions() ~= options then return end
-            session.r, session.g, session.b = red, green, blue
-            addon.SetSubtitleColor(red, green, blue)
+local function InitButtons(initializer, frame)
+    frame.sfnButtons = frame.sfnButtons or {}
+    local places = ArrangeButtons(initializer.data, ElementWidth())
+    for index, entry in ipairs(initializer.data.buttons) do
+        local button = frame.sfnButtons[index]
+        if not button then
+            button = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+            button:SetScript("OnClick", function(self) if self.sfnEntry then self.sfnEntry.click() end end)
+            button:SetScript("OnEnter", ButtonTooltip)
+            button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+            frame.sfnButtons[index] = button
         end
-        session.onChanged = function() Apply(picker:GetColorRGB()) end
-        colorPickerSession = session
-        picker:SetupColorPickerAndShow({
-            r = r, g = g, b = b, hasOpacity = false,
-            swatchFunc = session.onChanged,
-            cancelFunc = function() Apply(r, g, b) end,
-        })
-    end)
+        local place = places[index]
+        button.sfnEntry = entry
+        button:SetText(entry.text)
+        button:SetSize(place.width, BUTTON_HEIGHT)
+        button:ClearAllPoints()
+        button:SetPoint("TOPLEFT", frame, "TOPLEFT", place.x, -place.y - 2)
+        button:Show()
+    end
+    for index = #initializer.data.buttons + 1, #frame.sfnButtons do
+        frame.sfnButtons[index].sfnEntry = nil
+        frame.sfnButtons[index]:Hide()
+    end
+    UpdateButtons(frame, initializer)
+    Track(initializer, frame)
 end
 
-local function Buttons()
-    buttonRow = {}
-    rows[#rows + 1] = { buttons = buttonRow }
+local function Buttons(layout, buttons, column)
+    local initializer = Settings.CreateElementInitializer(BUTTONS_TEMPLATE,
+        { name = "", buttons = buttons, column = column })
+    initializer.GetExtent = function(self)
+        local _, rows = ArrangeButtons(self.data, ElementWidth())
+        return rows * BUTTON_HEIGHT + (rows - 1) * 6 + 4
+    end
+    initializer.InitFrame = InitButtons
+    initializer.Resetter = Release
+    layout:AddInitializer(initializer)
+    return initializer
 end
 
-local function Button(title, width, callback, headerRow)
-    local button = CreateFrame("Button", nil, content, "UIPanelButtonTemplate")
-    button:SetSize(width, 24)
-    button:SetText(title)
-    button:SetScript("OnClick", callback)
-    local label = button:GetFontString()
-    label:SetWordWrap(true)
-    local entry = {
-        button = button,
-        label = label,
-        width = math.max(width, label:GetStringWidth() + 24),
-    }
-    if headerRow then headerRow.reset = entry else buttonRow[#buttonRow + 1] = entry end
-    return button
+-- Refresh -------------------------------------------------------------------
+
+local function PanelShown()
+    return SettingsPanel ~= nil and SettingsPanel.IsShown ~= nil and SettingsPanel:IsShown() == true
 end
 
--- Measure wrapped labels rather than assuming a particular UI scale or canvas
--- height. The native scrollbar keeps every setting and diagnostic reachable.
-local function Layout()
-    if not content then return end
-    local width = content:GetWidth()
-    local top = 16
-    for _, row in ipairs(rows) do
-        if row.frame then
-            local rowWidth = math.max(1, width - 48)
-            local controlLeft = math.floor(math.min(300, rowWidth * 0.5))
-            local controlWidth = math.max(1, rowWidth - controlLeft - 8)
-            row.frame:SetPoint("TOPLEFT", content, "TOPLEFT", 24, -top)
-            row.label:ClearAllPoints()
-            row.label:SetPoint("LEFT", row.frame, "LEFT", 16, 0)
-            row.label:SetWidth(math.max(1, controlLeft - 28))
-            local height = math.max(40, row.label:GetStringHeight() + 12)
-            if row.check then
-                row.check:SetSize(32, 32)
-                row.check:SetPoint("LEFT", row.frame, "LEFT", controlLeft - 4, 0)
-            elseif row.slider then
-                row.slider:SetPoint("LEFT", row.frame, "LEFT", controlLeft + 8, 0)
-                row.slider:SetSize(math.max(32, controlWidth - 16), 16)
-                height = math.max(52, height)
-            elseif row.color then
-                row.color:SetPoint("LEFT", row.frame, "LEFT", controlLeft, 0)
-                local defaultWidth = math.min(row.defaultWidth, math.max(32, controlWidth - 44))
-                row.defaultLabel:SetWidth(math.max(1, defaultWidth - 24))
-                local buttonHeight = math.max(24, row.defaultLabel:GetStringHeight() + 12)
-                row.default:SetPoint("LEFT", row.frame, "LEFT", controlLeft + 44, 0)
-                row.default:SetSize(defaultWidth, buttonHeight)
-                height = math.max(height, buttonHeight + 8)
-            end
-            row.frame:SetSize(rowWidth, height)
-            top = top + height
-        elseif row.buttons then
-            local left = 24
-            local lineHeight = 0
-            for _, entry in ipairs(row.buttons) do
-                local buttonWidth = math.min(entry.width, math.max(32, width - 48))
-                if left > 24 and left + buttonWidth > width - 24 then
-                    left = 24
-                    top = top + lineHeight + 8
-                    lineHeight = 0
-                end
-                entry.label:SetWidth(math.max(1, buttonWidth - 24))
-                local height = math.max(24, entry.label:GetStringHeight() + 12)
-                entry.button:SetSize(buttonWidth, height)
-                entry.button:SetPoint("TOPLEFT", content, "TOPLEFT", left, -top)
-                left = left + buttonWidth + 12
-                lineHeight = math.max(lineHeight, height)
-            end
-            top = top + lineHeight + 16
-        elseif row.reset then
-            local entry = row.reset
-            local available = math.max(32, width - 48)
-            local buttonWidth = math.min(entry.width, available)
-            entry.label:SetWidth(math.max(1, buttonWidth - 24))
-            local buttonHeight = math.max(24, entry.label:GetStringHeight() + 12)
-            row.label:SetWidth(available)
-            local sameLine = row.label:GetStringWidth() + buttonWidth + 16 <= available
-            if sameLine then row.label:SetWidth(math.max(1, available - buttonWidth - 16)) end
-            row.label:SetPoint("TOPLEFT", content, "TOPLEFT", 24, -top)
-            local buttonTop = sameLine and top or top + row.label:GetStringHeight() + 12
-            entry.button:SetSize(buttonWidth, buttonHeight)
-            entry.button:SetPoint("TOPLEFT", content, "TOPLEFT", width - 24 - buttonWidth, -buttonTop)
-            top = math.max(top + row.label:GetStringHeight(), buttonTop + buttonHeight) + 20
-        else
-            if row.section then top = top + 20 end
-            row.label:SetPoint("TOPLEFT", content, "TOPLEFT", row.left, -top)
-            row.label:SetWidth(math.max(1, width - row.left - 24))
-            top = top + row.label:GetStringHeight() + row.spacing
+local function Flush()
+    refreshQueued = false
+    if not category then return end
+    local session = picker
+    if session then
+        if not OwnsPicker(session) or not ColorPickerFrame:IsShown() then
+            picker = nil
+        elseif session.options ~= addon.GetOptions() or session.hex ~= ReadSubtitleColor()
+            or not Met(REQUIRES.subtitles) then
+            -- Profile switches, defaults and other edits end the preview, so
+            -- Cancel cannot restore an older colour over them.
+            ClosePicker()
         end
     end
-    content:SetHeight(top)
+    local shown = PanelShown()
+    for _, entry in ipairs(entries) do
+        local value = entry.read()
+        if value ~= entry.last then
+            entry.last = value
+            if shown then entry.setting:NotifyUpdate() end
+        end
+    end
+    if not shown then return end
+    for frame, initializer in pairs(activeElements) do
+        if initializer.data.buttons then UpdateButtons(frame, initializer) else UpdateText(frame, initializer) end
+    end
+    -- Re-evaluate prerequisites and let the list measure changed texts again.
+    stateVersion = stateVersion + 1
+    stateSetting:NotifyUpdate()
 end
 
+-- Defer to the next frame: a control's own value notification must finish
+-- before a refused or adjusted value (such as a limited distance) is shown.
 function addon.RefreshOptions()
-    if not panel then return end
-    local options = addon.GetOptions()
-    if not options then return end
-    if colorPickerSession then
-        local session = colorPickerSession
-        if session.picker.swatchFunc ~= session.onChanged then
-            colorPickerSession = nil
-        elseif session.options ~= options or session.r ~= options.subtitleRed
-            or session.g ~= options.subtitleGreen or session.b ~= options.subtitleBlue then
-            -- Profile switches, defaults and other edits invalidate this preview.
-            -- Never close a picker that another addon has since taken over.
-            colorPickerSession = nil
-            session.picker:Hide()
-        end
-    end
-    refreshing = true
-    for key, check in pairs(checks) do check:SetChecked(options[key]) end
-    for _, choice in ipairs(choices) do choice.check:SetChecked(options[choice.key] == choice.value) end
-    for _, row in ipairs(sliders) do
-        row.slider:SetValue(options[row.key])
-        local value = row.step < 1 and string.format("%.2f", options[row.key]) or tostring(options[row.key])
-        row.value:SetText(value)
-        local alpha = (not row.applies or row.applies(options)) and 1 or 0.5
-        row.label:SetAlpha(alpha)
-        row.slider:SetAlpha(alpha)
-        row.value:SetAlpha(alpha)
-    end
-    for _, row in ipairs(distanceRows) do
-        local distance = addon.GetDistanceState(row.cvar)
-        local value = distance.value
-        -- Keep the thumb within 1–45 while reporting the actual stored value,
-        -- including earlier tests above 45. Refreshing never rewrites the CVar.
-        row.slider:SetValue(math.max(1, math.min(45, value or 1)))
-        row.value:SetText(value and string.format(L.UI_DISTANCE_VALUE, value) or L.VALUE_UNAVAILABLE)
-        row.slider:SetEnabled(distance.canEdit)
-        local alpha = distance.canEdit and 1 or 0.5
-        row.label:SetAlpha(alpha)
-        row.slider:SetAlpha(alpha)
-        row.value:SetAlpha(alpha)
-        local status = distance.status
-        if status == "limited" then
-            row.status:SetText(string.format(L.UI_DISTANCE_LIMITED, distance.requested, value))
-        elseif status == "combat" then row.status:SetText(L.UI_DISTANCE_COMBAT)
-        elseif status == "unavailable" then row.status:SetText(L.UI_DISTANCE_UNAVAILABLE)
-        elseif status == "error" then row.status:SetText(L.UI_DISTANCE_ERROR)
-        elseif value and (value < 1 or value > 45) then row.status:SetText(L.UI_DISTANCE_OUT_OF_RANGE)
-        else row.status:SetText(L.UI_DISTANCE_STORED) end
-    end
-    if restoreDistances then restoreDistances:SetEnabled(addon.CanRestoreDistanceCVars()) end
-    for _, row in ipairs(rows) do
-        if row.check then
-            local active = not row.applies or row.applies(options)
-            row.check:SetAlpha(active and 1 or 0.5)
-        end
-    end
-    if subtitleColor then
-        subtitleColor.swatch:SetColorTexture(options.subtitleRed, options.subtitleGreen, options.subtitleBlue)
-        local alpha = subtitleColor.applies(options) and 1 or 0.5
-        subtitleColor.color:SetAlpha(alpha)
-        subtitleColor.label:SetAlpha(alpha)
-        subtitleColor.default:SetAlpha(alpha)
-    end
-    local shared = addon.GetProfile() == "global"
-    globalProfile:SetChecked(shared)
-    profileState:SetText(string.format(L.UI_PROFILE_CURRENT,
-        shared and L.VALUE_PROFILE_GLOBAL or L.VALUE_PROFILE_CHARACTER))
-    copyGlobal:SetEnabled(not shared)
-    copyCharacter:SetEnabled(shared)
-    -- Dependent preferences are dimmed, but stay editable for later use.
-    -- The effective state comes from live game settings, not just the switch.
-    state:SetText(addon.GetHealthSummary())
-    ruleSummary:SetText(addon.GetRuleSummary())
-    metricsCheck:SetChecked(addon.MetricsEnabled())
-    local metrics = addon.GetMetrics()
-    metricsState:SetText(string.format(L.UI_METRICS_VALUES, metrics.updates or 0,
-        metrics.alphaWrites or 0, metrics.colorWrites or 0, metrics.subtitleWrites or 0,
-        metrics.tooltipReads or 0, metrics.ownerChecks or 0))
-    refreshing = false
-    Layout()
-    if hoveredRow then ShowTooltip(hoveredRow, tooltipOwner) end
+    if not category or refreshQueued then return end
+    refreshQueued = true
+    if C_Timer and C_Timer.After then C_Timer.After(0, Flush) else Flush() end
 end
 
-local function RestoreDefaults()
-    addon.RestoreDefaults()
+-- Pages ---------------------------------------------------------------------
+
+local function ProfileState()
+    local shared = addon.GetProfile() == "global"
+    return string.format(L.UI_PROFILE_CURRENT, shared and L.VALUE_PROFILE_GLOBAL or L.VALUE_PROFILE_CHARACTER)
+end
+
+local function MetricsText()
+    local metrics = addon.GetMetrics()
+    return string.format(L.UI_METRICS_VALUES, metrics.updates or 0, metrics.alphaWrites or 0,
+        metrics.colorWrites or 0, metrics.subtitleWrites or 0, metrics.tooltipReads or 0, metrics.ownerChecks or 0)
+end
+
+local function DistanceStatus(name)
+    local distance = addon.GetDistanceState(name)
+    local value, status = distance.value, distance.status
+    local lines = {}
+    if status == "limited" then lines[1] = string.format(L.UI_DISTANCE_LIMITED, distance.requested, value)
+    elseif status == "combat" then lines[1] = L.UI_DISTANCE_COMBAT
+    elseif status == "unavailable" then lines[1] = L.UI_DISTANCE_UNAVAILABLE
+    elseif status == "error" then lines[1] = L.UI_DISTANCE_ERROR end
+    -- The thumb stops at 1–45: a stored value outside stays visible here.
+    if value and (value < 1 or value > 45) then
+        lines[#lines + 1] = string.format(L.UI_DISTANCE_OUT_OF_RANGE, value)
+    end
+    return #lines > 0 and table.concat(lines, "\n") or L.UI_DISTANCE_STORED
+end
+
+local function DistanceSlider(page, layout, name, title, description)
+    -- Keep the thumb within 1–45; the status reports a stored setting outside
+    -- that range, such as an earlier test above 45. Reading never writes.
+    local function Read() return math.max(1, math.min(45, addon.GetDistanceState(name).value or 1)) end
+    local setting = Register(page, name, Settings.VarType.Number, title, nil, Read, function(value)
+        local rounded = Round(value)
+        if rounded >= 1 and rounded <= 45 then addon.SetDistanceCVar(name, rounded) else addon.RefreshOptions() end
+    end)
+    local initializer = Settings.CreateSlider(page, setting,
+        SliderOptions(1, 45, function(value) return string.format(L.UI_DISTANCE_VALUE, value) end),
+        description .. "\n" .. name)
+    initializer:AddModifyPredicate(function() return addon.GetDistanceState(name).canEdit == true end)
+    initializer:AddEvaluateStateCVar(STATE)
+    Text(layout, function() return DistanceStatus(name) end)
+end
+
+local function InstanceModes()
+    local container = Settings.CreateControlTextContainer()
+    for _, mode in ipairs(addon.INSTANCE_MODES) do
+        local suffix = mode:upper()
+        container:Add(mode, L["UI_INSTANCE_" .. suffix], L["UI_INSTANCE_" .. suffix .. "_DESC"])
+    end
+    return container:GetData()
+end
+
+local function GeneralPage(page, layout)
+    Text(layout, L.UI_INTRO)
+    Text(layout, L.UI_AUTO_SETUP)
+    Text(layout, addon.GetHealthSummary)
+    Text(layout, addon.GetRuleSummary)
+    Checkbox(page, "enabled", L.UI_ENABLE, L.UI_ENABLE_DESC)
+
+    Header(layout, L.UI_SECTION_PROFILES)
+    -- The profile selection and copies are not preferences: no native default.
+    local profile = Register(page, "GlobalProfile", Settings.VarType.Boolean, L.UI_PROFILE_GLOBAL, nil,
+        function() return addon.GetProfile() == "global" end,
+        function(value) addon.SetProfile(value and "global" or "character") end)
+    Settings.CreateCheckbox(page, profile, L.UI_PROFILE_GLOBAL_DESC)
+    Text(layout, ProfileState)
+    Buttons(layout, {
+        { text = L.UI_COPY_GLOBAL, tooltip = L.UI_COPY_HELP, click = function() addon.CopyProfile("global") end,
+            enabled = function() return addon.GetProfile() ~= "global" end },
+        { text = L.UI_COPY_CHARACTER, tooltip = L.UI_COPY_HELP, click = function() addon.CopyProfile("character") end,
+            enabled = function() return addon.GetProfile() == "global" end },
+    })
+    -- Resets end a colour preview at once, so Cancel cannot restore over them.
+    Buttons(layout, { { text = L.UI_DEFAULTS, tooltip = L.UI_DEFAULTS_DESC, click = function()
+        ClosePicker()
+        addon.RestoreDefaults()
+    end } })
+end
+
+local function PlayersPage(page, layout)
+    Header(layout, L.UI_SECTION_PLAYERS)
+    Checkbox(page, "showGroup", L.UI_GROUP, L.UI_GROUP_DESC)
+    Checkbox(page, "showCombat", L.UI_COMBAT, L.UI_COMBAT_DESC)
+    Checkbox(page, "showTarget", L.UI_TARGET, L.UI_TARGET_DESC)
+    Checkbox(page, "showFocus", L.UI_FOCUS, L.UI_FOCUS_DESC)
+    Checkbox(page, "showMouseover", L.UI_MOUSEOVER, L.UI_MOUSEOVER_DESC)
+
+    Header(layout, L.UI_SECTION_INSTANCES)
+    local setting = Register(page, "instanceMode", Settings.VarType.String, L.UI_INSTANCE_MODE,
+        addon.DEFAULTS.instanceMode, OptionReader("instanceMode"),
+        function(value) addon.SetOption("instanceMode", value) end)
+    local instances = Settings.CreateDropdown(page, setting, InstanceModes, Help(L.UI_INSTANCE_HELP, REQUIRES.filtering))
+    Require(instances, REQUIRES.filtering)
+
+    Header(layout, L.UI_SECTION_MINIONS)
+    local minions = Checkbox(page, "includeMinions", L.UI_MINIONS, L.UI_MINIONS_DESC)
+    Checkbox(page, "showMinionTitle", L.UI_MINION_TITLE, L.UI_MINION_TITLE_DESC, REQUIRES.minions, minions)
+end
+
+local function NPCPage(page)
+    local npcs = Checkbox(page, "includeNPCs", L.UI_NPCS, L.UI_NPCS_DESC)
+    Checkbox(page, "showNPCBars", L.UI_NPC_BARS, L.UI_NPC_BARS_DESC, REQUIRES.npcs, npcs)
+    Checkbox(page, "npcShowTarget", L.UI_NPC_TARGET, L.UI_NPC_TARGET_DESC, REQUIRES.npcNames, npcs)
+    Checkbox(page, "showNPCTitle", L.UI_NPC_TITLE, L.UI_NPC_TITLE_DESC, REQUIRES.npcNames, npcs)
+    Checkbox(page, "npcNameColors", L.UI_NPC_COLORS, L.UI_NPC_COLORS_DESC, REQUIRES.npcNames, npcs)
+end
+
+local function AppearancePage(page, layout)
+    Header(layout, L.UI_SECTION_NAMES)
+    Checkbox(page, "classColorsOnly", L.UI_COLORS, L.UI_COLORS_DESC)
+    local customSize = Checkbox(page, "customNameSize", L.UI_CUSTOM_NAME_SIZE, L.UI_CUSTOM_NAME_SIZE_DESC)
+    Slider(page, "nameSize", L.UI_NAME_SIZE, 8, 32, L.UI_CUSTOM_NAME_SIZE_DESC, REQUIRES.nameSize, customSize)
+    Slider(page, "nameOffset", L.UI_NAME_OFFSET, -30, 30, L.UI_NAME_OFFSET_DESC, REQUIRES.nameOffset)
+    local levels = Checkbox(page, "showLevel", L.UI_SHOW_LEVEL, L.UI_SHOW_LEVEL_DESC)
+    Slider(page, "levelSize", L.UI_LEVEL_SIZE, 8, 32, L.UI_SHOW_LEVEL_DESC, REQUIRES.levels, levels)
+
+    Header(layout, L.UI_SECTION_SUBTITLES, L.UI_SUBTITLES_HELP)
+    Checkbox(page, "showGuild", L.UI_GUILD, L.UI_GUILD_DESC)
+    Checkbox(page, "subtitleBrackets", L.UI_SUBTITLE_BRACKETS, L.UI_SUBTITLE_BRACKETS_DESC, REQUIRES.subtitles)
+    Slider(page, "subtitleSize", L.UI_SUBTITLE_SIZE, 8, 24, L.UI_SUBTITLES_HELP, REQUIRES.subtitles)
+    Slider(page, "subtitleOffset", L.UI_SUBTITLE_OFFSET, 0, 12, L.UI_SUBTITLES_HELP, REQUIRES.subtitles)
+    local defaults = addon.DEFAULTS
+    colorSetting = Register(page, "subtitleColor", Settings.VarType.String, L.UI_SUBTITLE_COLOR, DefaultColorHex(),
+        ReadSubtitleColor, WriteSubtitleColor)
+    Require(Settings.CreateColorSwatch(page, colorSetting, Help(L.UI_SUBTITLES_HELP, REQUIRES.subtitles)),
+        REQUIRES.subtitles)
+    Buttons(layout, { { text = L.UI_SUBTITLE_COLOR_DEFAULT, tooltip = L.UI_SUBTITLE_COLOR, click = function()
+        ClosePicker()
+        addon.SetSubtitleColor(defaults.subtitleRed, defaults.subtitleGreen, defaults.subtitleBlue)
+    end, enabled = function() return Met(REQUIRES.subtitles) end } }, "control")
+end
+
+local function AdvancedPage(page, layout)
+    Header(layout, L.UI_SECTION_DISTANCE)
+    Text(layout, L.UI_DISTANCE_HELP)
+    DistanceSlider(page, layout, "nameplateMaxDistance", L.UI_DISTANCE_ALL, L.UI_DISTANCE_ALL_DESC)
+    DistanceSlider(page, layout, "nameplatePlayerMaxDistance", L.UI_DISTANCE_PLAYERS, L.UI_DISTANCE_PLAYERS_DESC)
+    Buttons(layout, { { text = L.UI_DISTANCE_RESTORE, click = addon.RestoreDistanceCVars,
+        enabled = addon.CanRestoreDistanceCVars } })
+
+    Header(layout, L.UI_SECTION_DIAGNOSTICS)
+    Buttons(layout, {
+        { text = L.UI_STATUS, click = function() addon.PrintStatus() end },
+        { text = L.UI_INSPECT, tooltip = L.UI_DIAGNOSTICS, click = function() addon.DebugTarget() end },
+        { text = L.UI_REPAIR, click = function() addon.Repair() end },
+        { text = L.UI_REPORT, click = function() addon.ShowReport() end },
+    })
+    Text(layout, L.UI_DIAGNOSTICS)
+    -- Counters belong to this session, not to a profile: no native default.
+    local metrics = Register(page, "Metrics", Settings.VarType.Boolean, L.UI_METRICS, nil,
+        function() return addon.MetricsEnabled() == true end,
+        function(value) addon.SetMetricsEnabled(value); addon.RefreshOptions() end)
+    Settings.CreateCheckbox(page, metrics, L.UI_METRICS_DESC)
+    Text(layout, MetricsText)
+    Buttons(layout, {
+        { text = L.UI_METRICS_REFRESH, click = addon.RefreshOptions },
+        { text = L.UI_METRICS_RESET, click = function() addon.ResetMetrics(); addon.RefreshOptions() end },
+    })
+    Text(layout, L.UI_RESTRICTIONS, "GameFontDisableSmall")
 end
 
 -- A selectable report stays local: the player chooses where to paste it.
@@ -415,11 +591,11 @@ function addon.ShowReport()
         edit:SetWidth(554)
         edit:SetScript("OnEscapePressed", function() report:Hide() end)
         viewport:SetScrollChild(edit)
-        local measure = report:CreateFontString(nil, "ARTWORK", "ChatFontNormal")
-        measure:SetWidth(546)
-        measure:SetWordWrap(true)
-        measure:Hide()
-        report.edit, report.measure, report.viewport = edit, measure, viewport
+        local measureReport = report:CreateFontString(nil, "ARTWORK", "ChatFontNormal")
+        measureReport:SetWidth(546)
+        measureReport:SetWordWrap(true)
+        measureReport:Hide()
+        report.edit, report.measure, report.viewport = edit, measureReport, viewport
         report:SetScript("OnHide", function(self) self.edit:ClearFocus() end)
     end
     local text = addon.BuildReport()
@@ -434,129 +610,36 @@ end
 
 function addon.RegisterOptions()
     if category then return end
-    if not Settings or not Settings.RegisterCanvasLayoutCategory or not Settings.RegisterAddOnCategory then return end
+    if not Settings or not Settings.RegisterVerticalLayoutCategory or not Settings.RegisterVerticalLayoutSubcategory
+        or not Settings.RegisterProxySetting or not Settings.RegisterAddOnCategory
+        or not CreateSettingsListSectionHeaderInitializer or not addon.GetOptions() then return end
 
-    panel = CreateFrame("Frame")
-    panel:Hide()
-    scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, 0)
-    scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -28, 0)
-    content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(500, 1)
-    scroll:SetScrollChild(content)
-    scroll:SetScript("OnSizeChanged", function(self, width)
-        if width > 0 then content:SetWidth(width) end
-        Layout()
-    end)
-
-    Text("GameFontNormalLarge", TITLE .. " |cff888888v" .. addon.VERSION .. "|r")
-    Button(L.UI_DEFAULTS, 132, RestoreDefaults, rows[#rows])
-    Text("GameFontHighlightSmall", L.UI_INTRO)
-    Text("GameFontHighlightSmall", L.UI_AUTO_SETUP)
-    state = Text("GameFontHighlightSmall", "")
-    ruleSummary = Text("GameFontHighlightSmall", "")
-
-    Section(L.UI_SECTION_PROFILES)
-    globalProfile = Checkbox(nil, L.UI_PROFILE_GLOBAL, L.UI_PROFILE_GLOBAL_DESC, function(checked)
-        addon.SetProfile(checked and "global" or "character")
-    end)
-    profileState = Text("GameFontHighlightSmall", "")
-    Text("GameFontHighlightSmall", L.UI_COPY_HELP)
-    Buttons()
-    copyGlobal = Button(L.UI_COPY_GLOBAL, 140, function() addon.CopyProfile("global") end)
-    copyCharacter = Button(L.UI_COPY_CHARACTER, 140, function() addon.CopyProfile("character") end)
-
-    Section(L.UI_SECTION_PLAYERS)
-    Checkbox("enabled", L.UI_ENABLE,
-        L.UI_ENABLE_DESC)
-    Checkbox("showGroup", L.UI_GROUP,
-        L.UI_GROUP_DESC)
-    Checkbox("showCombat", L.UI_COMBAT,
-        L.UI_COMBAT_DESC)
-    Checkbox("showTarget", L.UI_TARGET,
-        L.UI_TARGET_DESC)
-    Checkbox("showFocus", L.UI_FOCUS, L.UI_FOCUS_DESC)
-    Checkbox("showMouseover", L.UI_MOUSEOVER, L.UI_MOUSEOVER_DESC)
-    Section(L.UI_SECTION_INSTANCES)
-    Text("GameFontHighlightSmall", L.UI_INSTANCE_HELP)
-    local function Filtering(options) return options.enabled end
-    for _, mode in ipairs(addon.INSTANCE_MODES) do
-        local suffix = mode:upper()
-        Choice("instanceMode", mode, L["UI_INSTANCE_" .. suffix], L["UI_INSTANCE_" .. suffix .. "_DESC"],
-            Filtering, L.UI_REQUIRES_FILTERING)
+    local layout
+    category, layout = Settings.RegisterVerticalLayoutCategory(TITLE)
+    -- Never displayed and never reset: only notifies dependent controls.
+    stateSetting = Settings.RegisterProxySetting(category, STATE, Settings.VarType.Number, TITLE, nil,
+        function() return stateVersion end, function() end)
+    GeneralPage(category, layout)
+    local pages = {
+        { L.UI_PAGE_PLAYERS, PlayersPage },
+        { L.UI_SECTION_NPCS, NPCPage },
+        { L.UI_PAGE_APPEARANCE, AppearancePage },
+        { L.UI_PAGE_ADVANCED, AdvancedPage },
+    }
+    for _, page in ipairs(pages) do
+        local subcategory, subLayout = Settings.RegisterVerticalLayoutSubcategory(category, page[1])
+        page[2](subcategory, subLayout)
     end
-    Section(L.UI_SECTION_MINIONS)
-    Checkbox("includeMinions", L.UI_MINIONS,
-        L.UI_MINIONS_DESC)
-    local function Minions(options) return options.includeMinions end
-    Checkbox("showMinionTitle", L.UI_MINION_TITLE,
-        L.UI_MINION_TITLE_DESC, nil, Minions, L.UI_REQUIRES_MINIONS)
-    Section(L.UI_SECTION_NPCS)
-    local function NPCs(options) return options.includeNPCs end
-    local function NPCNames(options) return options.includeNPCs and not options.showNPCBars end
-    Checkbox("includeNPCs", L.UI_NPCS,
-        L.UI_NPCS_DESC)
-    Checkbox("showNPCBars", L.UI_NPC_BARS,
-        L.UI_NPC_BARS_DESC, nil, NPCs, L.UI_REQUIRES_NPCS)
-    Checkbox("npcShowTarget", L.UI_NPC_TARGET,
-        L.UI_NPC_TARGET_DESC, nil, NPCNames, L.UI_REQUIRES_NPC_NAMES)
-    Checkbox("showNPCTitle", L.UI_NPC_TITLE,
-        L.UI_NPC_TITLE_DESC, nil, NPCNames, L.UI_REQUIRES_NPC_NAMES)
-    Checkbox("npcNameColors", L.UI_NPC_COLORS,
-        L.UI_NPC_COLORS_DESC, nil, NPCNames, L.UI_REQUIRES_NPC_NAMES)
-
-    Section(L.UI_SECTION_APPEARANCE)
-    Checkbox("customNameSize", L.UI_CUSTOM_NAME_SIZE, L.UI_CUSTOM_NAME_SIZE_DESC)
-    local function CustomNameSize(options) return options.enabled and options.customNameSize end
-    Slider("nameSize", L.UI_NAME_SIZE, 8, 32, 1, CustomNameSize,
-        L.UI_CUSTOM_NAME_SIZE_DESC, L.UI_REQUIRES_NAME_SIZE)
-    Slider("nameOffset", L.UI_NAME_OFFSET, -30, 30, 1, function(options) return options.enabled end,
-        L.UI_NAME_OFFSET_DESC, L.UI_REQUIRES_NAME_OFFSET)
-    Checkbox("classColorsOnly", L.UI_COLORS, L.UI_COLORS_DESC)
-    Checkbox("showLevel", L.UI_SHOW_LEVEL, L.UI_SHOW_LEVEL_DESC)
-    local function Levels(options) return options.enabled and options.showLevel end
-    Slider("levelSize", L.UI_LEVEL_SIZE, 8, 32, 1, Levels,
-        L.UI_SHOW_LEVEL_DESC, L.UI_REQUIRES_LEVEL_SIZE)
-    Checkbox("showGuild", L.UI_GUILD, L.UI_GUILD_DESC)
-    Text("GameFontHighlightSmall", L.UI_SUBTITLES_HELP)
-    local function Subtitles(options)
-        return options.showGuild or (Minions(options) and options.showMinionTitle)
-            or (NPCNames(options) and options.showNPCTitle)
-    end
-    Checkbox("subtitleBrackets", L.UI_SUBTITLE_BRACKETS, L.UI_SUBTITLE_BRACKETS_DESC,
-        nil, Subtitles, L.UI_REQUIRES_SUBTITLES)
-    Slider("subtitleSize", L.UI_SUBTITLE_SIZE, 8, 24, 1, Subtitles)
-    Slider("subtitleOffset", L.UI_SUBTITLE_OFFSET, 0, 12, 1, Subtitles)
-    SubtitleColor(Subtitles)
-    Section(L.UI_SECTION_DISTANCE)
-    Text("GameFontHighlightSmall", L.UI_DISTANCE_HELP)
-    DistanceSlider("nameplateMaxDistance", L.UI_DISTANCE_ALL, L.UI_DISTANCE_ALL_DESC)
-    DistanceSlider("nameplatePlayerMaxDistance", L.UI_DISTANCE_PLAYERS, L.UI_DISTANCE_PLAYERS_DESC)
-    Buttons()
-    restoreDistances = Button(L.UI_DISTANCE_RESTORE, 200, addon.RestoreDistanceCVars)
-    Section(L.UI_SECTION_DIAGNOSTICS)
-    Buttons()
-    Button(L.UI_STATUS, 112, function() addon.PrintStatus() end)
-    Button(L.UI_INSPECT, 120, function() addon.DebugTarget() end)
-    Button(L.UI_REPAIR, 112, function() addon.Repair() end)
-    Button(L.UI_REPORT, 132, function() addon.ShowReport() end)
-    metricsCheck = Checkbox(nil, L.UI_METRICS, L.UI_METRICS_DESC, function(enabled)
-        addon.SetMetricsEnabled(enabled)
-        addon.RefreshOptions()
-    end)
-    metricsState = Text("GameFontHighlightSmall", "")
-    Buttons()
-    Button(L.UI_METRICS_REFRESH, 112, addon.RefreshOptions)
-    Button(L.UI_METRICS_RESET, 112, function() addon.ResetMetrics(); addon.RefreshOptions() end)
-    Text("GameFontHighlightSmall", L.UI_DIAGNOSTICS)
-    Text("GameFontDisableSmall", L.UI_RESTRICTIONS)
-
-    panel.OnRefresh = addon.RefreshOptions
-    panel.OnDefault = RestoreDefaults
-    panel:SetScript("OnShow", addon.RefreshOptions)
-    category = Settings.RegisterCanvasLayoutCategory(panel, TITLE)
     Settings.RegisterAddOnCategory(category)
-    addon.RefreshOptions()
+    if type(hooksecurefunc) == "function" and ColorPickerFrame
+        and type(ColorPickerFrame.SetupColorPickerAndShow) == "function" then
+        pcall(hooksecurefunc, ColorPickerFrame, "SetupColorPickerAndShow", OnPickerShown)
+    end
+    -- The game's Defaults button, even when the colour already has its default.
+    if EventRegistry and EventRegistry.RegisterCallback then
+        EventRegistry:RegisterCallback("Settings.Defaulted", ClosePicker, CALLBACK_OWNER)
+        EventRegistry:RegisterCallback("Settings.CategoryDefaulted", ClosePicker, CALLBACK_OWNER)
+    end
 end
 
 function addon.OpenOptions()
