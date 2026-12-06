@@ -8,6 +8,8 @@ move-folders:
 
 ignore:
   - AGENTS.md
+  - CLAUDE.md
+  - .claude
   - .env
   - .env.example
   - docs
