@@ -4683,5 +4683,68 @@ test("status and reports include the dungeon and raid mode", function()
     assert(ctx.addon.BuildReport():find(string.format(L.STATUS_INSTANCE, L.UI_INSTANCE_NAMES, L.VALUE_NO), 1, true))
 end)
 
+test("a rejected dungeon mode write keeps the original for restoration", function()
+    local ctx = Context()
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "1"
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "names")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    ctx.failWrite = true
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    equal(ctx.addon.GetHealthState(), "error")
+    ctx.failWrite = false
+    ctx:command("off")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "original restored")
+end)
+
+test("settings unreadable in combat are checked again after combat", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("classColorsOnly", false)
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx.combat = true
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = SECRET
+    EnterZone(ctx, "party")
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "0"
+    ctx.combat = false
+    ctx:emit("PLAYER_REGEN_ENABLED")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+end)
+
+test("unreadable instance information keeps the last known dungeon state", function()
+    local ctx = Context()
+    ctx.addon.SetOption("instanceMode", "game")
+    EnterZone(ctx, "party")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    for _, kind in ipairs({ SECRET, API_ERROR }) do
+        ctx.instanceType = kind
+        ctx:emit("ZONE_CHANGED_NEW_AREA")
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "zone change keeps the manual value")
+        EnterZone(ctx, kind)
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "world entry keeps the manual value")
+        equal(ctx.addon.InProtectedInstance(), true)
+    end
+    ctx.instanceType = "none"
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+end)
+
+test("manual changes retire a pending restoration", function()
+    local ctx = Context()
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "1"
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "game")
+    ctx.failWrite = true
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "restoration rejected")
+    ctx.failWrite = false
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "0")
+    EnterZone(ctx, "raid")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "latest manual value kept")
+    equal(ctx.addon.GetHealthState(), "ready")
+end)
+
 print(string.format("%d/%d integration checks passed", passed, tests))
 if passed ~= tests then os.exit(1) end

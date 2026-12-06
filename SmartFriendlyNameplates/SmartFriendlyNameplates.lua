@@ -1027,16 +1027,19 @@ end
 
 -- Friendly nameplates in dungeons and raids are forbidden frames: the addon
 -- cannot filter them, but the game's names-only setting still applies.
+-- Returns nil when the answer is unavailable or protected.
 local function ReadProtectedInstance()
     if type(IsInInstance) ~= "function" then return false end
     local ok, _, kind = pcall(IsInInstance)
-    if not ok or (issecretvalue and issecretvalue(kind)) then return false end
+    if not ok or (issecretvalue and issecretvalue(kind)) or type(kind) ~= "string" then return end
     return kind == "party" or kind == "raid"
 end
 
 local function UpdateInstanceState()
     local protected = ReadProtectedInstance()
-    if protected == inProtectedInstance then return false end
+    -- An unknown answer keeps the last confirmed state, so a failed lookup
+    -- inside a dungeon never switches the mode back.
+    if protected == nil or protected == inProtectedInstance then return false end
     inProtectedInstance = protected
     return true
 end
@@ -1072,6 +1075,9 @@ local function ApplyCVars()
                     if current == saved.applied and current ~= saved.before then pendingCVars = true
                     else characterDB.originalCVars[setting.name] = nil end
                 end
+            elseif desired or saved then
+                -- Unreadable now: check again, and diagnose if needed, after combat.
+                pendingCVars = true
             end
         end
         RefreshOptions()
@@ -1095,9 +1101,10 @@ local function ApplyCVars()
                         characterDB.originalCVars[name] = saved
                     end
                     -- The required value can change with the dungeon and raid
-                    -- mode; restoration compares against the latest write.
-                    saved.applied = desired
-                    if not WriteValue(name, desired) then pendingCVars = true; cvarProblems[name] = "error" end
+                    -- mode. Restoration compares against the latest accepted
+                    -- write; a rejected one keeps the previous reference.
+                    if WriteValue(name, desired) then saved.applied = desired
+                    else pendingCVars = true; cvarProblems[name] = "error" end
                 end
             elseif saved then
                 if current == saved.applied and not WriteValue(name, saved.before) then
@@ -1518,6 +1525,12 @@ driver:SetScript("OnEvent", function(_, event, unit)
                 cvarProblems[setting.name] = nil
                 local value = GetValue(setting.name)
                 local desired = DesiredValue(setting)
+                local saved = characterDB.originalCVars[setting.name]
+                if not desired and saved and value ~= nil and value ~= saved.applied then
+                    -- Changed elsewhere while this setting is released: the new
+                    -- value supersedes any pending restoration.
+                    characterDB.originalCVars[setting.name] = nil
+                end
                 if desired and value ~= desired then
                     if setting.enforce and value ~= nil then
                         -- Simplified plates hide names; keep this menu at None.
