@@ -51,6 +51,12 @@ local function Context(previous, options)
     env.GetBuildInfo = function() return "1.60.1", "70888", "", 16001 end
     env.GetLocale = function() return options and options.locale or "enUS" end
     env.InCombatLockdown = function() return ctx.combat end
+    env.IsInInstance = function()
+        local kind = ctx.instanceType
+        if kind == API_ERROR then error("simulated restricted API") end
+        if kind == SECRET then return SECRET, SECRET end
+        return kind ~= nil and kind ~= "none", kind or "none"
+    end
     env.UIParent = {}
     env.UISpecialFrames = {}
     local function Widget()
@@ -4474,6 +4480,392 @@ test("distance sliders show live values and disable in combat in all locales", f
         equal(distanceSliders[2]:IsEnabled(), false)
         assert(ctx:hasText(L.UI_DISTANCE_UNAVAILABLE))
     end
+end)
+
+local function EnterZone(ctx, kind)
+    ctx.instanceType = kind
+    ctx:emit("PLAYER_ENTERING_WORLD")
+end
+
+test("dungeon and raid mode defaults to health bars without extra writes", function()
+    local ctx = Context()
+    equal(ctx.addon.GetOptions().instanceMode, "bars")
+    EnterZone(ctx, "none")
+    local writes = #ctx.writes
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "0")
+    equal(#ctx.writes, writes)
+    equal(ctx.addon.GetHealthState(), "ready")
+end)
+
+test("names-only mode switches native options in dungeons and raids only", function()
+    local ctx = Context()
+    ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames = "1"
+    EnterZone(ctx, "none")
+    equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "0")
+    ctx.addon.SetOption("instanceMode", "names")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "nothing changes outside instances")
+    for _, kind in ipairs({ "party", "raid" }) do
+        EnterZone(ctx, kind)
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", kind)
+        equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "1", kind .. " native class colours")
+        equal(ctx.addon.GetHealthState(), "ready", kind)
+        EnterZone(ctx, "none")
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "leaving " .. kind)
+        equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "0", "leaving " .. kind)
+    end
+    for _, kind in ipairs({ "pvp", "arena", "scenario" }) do
+        EnterZone(ctx, kind)
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "only dungeons and raids switch: " .. kind)
+    end
+    ctx:command("off")
+    equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "1", "original colour setting restored")
+end)
+
+test("names-only dungeon mode leaves name colours alone without class colours", function()
+    for _, original in ipairs({ "0", "1" }) do
+        local ctx = Context()
+        ctx.addon.SetOption("classColorsOnly", false)
+        ctx.addon.SetOption("instanceMode", "names")
+        ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames = original
+        EnterZone(ctx, "party")
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+        equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, original)
+    end
+end)
+
+test("disabling or reloading inside a dungeon restores the original values", function()
+    for _, original in ipairs({ "0", "1" }) do
+        local first = Context()
+        first.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = original
+        EnterZone(first, "none")
+        first.addon.SetOption("instanceMode", "names")
+        EnterZone(first, "party")
+        equal(first.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+        local reloaded = Context(first)
+        EnterZone(reloaded, "party")
+        equal(reloaded.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "reload keeps names only")
+        equal(#reloaded.writes, 0, "reload inside the dungeon writes nothing")
+        reloaded:command("off")
+        equal(reloaded.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, original, "original " .. original)
+        equal(reloaded.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "0")
+        equal(reloaded.cvars.nameplateShowFriendlyPlayers, "0")
+        equal(next(reloaded.env.SmartFriendlyNameplatesDB.originalCVars), nil)
+    end
+end)
+
+test("game-setting dungeon mode keeps the player's own values and remembers changes", function()
+    local ctx = Context()
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "1"
+    ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames = "1"
+    EnterZone(ctx, "none")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    ctx.addon.SetOption("instanceMode", "game")
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "the player's own value returns")
+    equal(ctx.cvars.nameplateUseClassColorForFriendlyPlayerUnitNames, "1")
+    equal(ctx.addon.GetHealthState(), "ready")
+    local messages = #ctx.messages
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "0")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "manual change is not forced back")
+    equal(#ctx.messages, messages, "no conflict warning")
+    equal(ctx.addon.GetHealthState(), "ready")
+    EnterZone(ctx, "none")
+    EnterZone(ctx, "raid")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "latest manual value kept")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    EnterZone(ctx, "none")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "outside rules return")
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "remembered for the next dungeon")
+    EnterZone(ctx, "none")
+    ctx:command("off")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "disabling restores the player's value")
+end)
+
+test("dungeon mode changes requested in combat wait until combat ends", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx.combat = true
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    equal(ctx.addon.GetHealthState(), "combat")
+    ctx.combat = false
+    ctx:emit("PLAYER_REGEN_ENABLED")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+    equal(ctx.addon.GetHealthState(), "ready")
+    ctx.combat = true
+    ctx.addon.SetOption("instanceMode", "game")
+    ctx.combat = false
+    ctx:emit("PLAYER_REGEN_ENABLED")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "release restores the original after combat")
+end)
+
+test("zone changes reapply settings only when the dungeon state changes", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx.env.C_CVar.SetCVar("nameplateShowFriendlyPlayers", "0")
+    local writes = #ctx.writes
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(#ctx.writes, writes, "ordinary zone changes never force manual changes back")
+    equal(ctx.cvars.nameplateShowFriendlyPlayers, "0")
+    ctx.instanceType = "party"
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+    ctx.instanceType = "none"
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+end)
+
+test("unavailable or protected instance information keeps the outside behaviour", function()
+    for _, kind in ipairs({ API_ERROR, SECRET, "missing-api" }) do
+        local ctx = Context()
+        if kind == "missing-api" then ctx.env.IsInInstance = nil end
+        ctx.addon.SetOption("instanceMode", "names")
+        EnterZone(ctx, kind)
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+        equal(ctx.addon.InProtectedInstance(), false)
+    end
+end)
+
+test("dungeon and raid choices act as radio buttons and apply immediately", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    EnterZone(ctx, "party")
+    local bars, names, game = ctx:widget(L.UI_INSTANCE_BARS), ctx:widget(L.UI_INSTANCE_NAMES),
+        ctx:widget(L.UI_INSTANCE_GAME)
+    equal(bars.checked, true)
+    equal(names.checked, false)
+    equal(game.checked, false)
+    ctx:click(L.UI_INSTANCE_NAMES)
+    equal(ctx.addon.GetOptions().instanceMode, "names")
+    equal(names.checked, true)
+    equal(bars.checked, false)
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+    ctx:click(L.UI_INSTANCE_NAMES)
+    equal(names.checked, true, "clicking the selected choice keeps it selected")
+    equal(ctx.addon.GetOptions().instanceMode, "names")
+    ctx:click(L.UI_INSTANCE_GAME)
+    equal(game.checked, true)
+    equal(names.checked, false)
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "the player's original value")
+    ctx:click(L.UI_INSTANCE_BARS)
+    equal(bars.checked, true)
+    assert(ctx:hasText(L.UI_INSTANCE_HELP))
+    ctx.addon.SetOption("enabled", false)
+    equal(names.alpha, 0.5, "dimmed while filtering is disabled")
+    ctx.addon.RestoreDefaults()
+    equal(ctx.addon.GetOptions().instanceMode, "bars")
+end)
+
+test("invalid dungeon and raid modes are rejected and repaired", function()
+    local first = Context()
+    first.addon.SetOption("instanceMode", "hide")
+    equal(first.addon.GetOptions().instanceMode, "bars")
+    first.addon.SetOption("instanceMode", true)
+    equal(first.addon.GetOptions().instanceMode, "bars")
+    first.addon.SetOption("instanceMode", "game")
+    first.env.SmartFriendlyNameplatesDB.instanceMode = "unknown"
+    local reloaded = Context(first)
+    equal(reloaded.addon.GetOptions().instanceMode, "bars")
+end)
+
+test("status and reports include the dungeon and raid mode", function()
+    local ctx = Context()
+    local L = ctx.addon.L
+    ctx.addon.SetOption("instanceMode", "names")
+    EnterZone(ctx, "raid")
+    assert(ctx.addon.BuildReport():find(string.format(L.STATUS_INSTANCE, L.UI_INSTANCE_NAMES, L.VALUE_YES), 1, true))
+    EnterZone(ctx, "none")
+    assert(ctx.addon.BuildReport():find(string.format(L.STATUS_INSTANCE, L.UI_INSTANCE_NAMES, L.VALUE_NO), 1, true))
+end)
+
+test("a rejected dungeon mode write keeps the original for restoration", function()
+    local ctx = Context()
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "1"
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "names")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    ctx.failWrite = true
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+    equal(ctx.addon.GetHealthState(), "error")
+    ctx.failWrite = false
+    ctx:command("off")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "original restored")
+end)
+
+test("settings unreadable in combat are checked again after combat", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("classColorsOnly", false)
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx.combat = true
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = SECRET
+    EnterZone(ctx, "party")
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "0"
+    ctx.combat = false
+    ctx:emit("PLAYER_REGEN_ENABLED")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+end)
+
+test("unreadable instance information keeps the last known dungeon state", function()
+    local ctx = Context()
+    ctx.addon.SetOption("instanceMode", "game")
+    EnterZone(ctx, "party")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    for _, kind in ipairs({ SECRET, API_ERROR }) do
+        ctx.instanceType = kind
+        ctx:emit("ZONE_CHANGED_NEW_AREA")
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "zone change keeps the manual value")
+        EnterZone(ctx, kind)
+        equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1", "world entry keeps the manual value")
+        equal(ctx.addon.InProtectedInstance(), true)
+    end
+    ctx.instanceType = "none"
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0")
+end)
+
+test("manual changes retire a pending restoration", function()
+    local ctx = Context()
+    ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits = "1"
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "game")
+    ctx.failWrite = true
+    EnterZone(ctx, "party")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "restoration rejected")
+    ctx.failWrite = false
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "0")
+    EnterZone(ctx, "raid")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "0", "latest manual value kept")
+    equal(ctx.addon.GetHealthState(), "ready")
+end)
+
+test("a missing instance API keeps the last confirmed dungeon state", function()
+    local ctx = Context()
+    ctx.addon.SetOption("instanceMode", "game")
+    EnterZone(ctx, "party")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    ctx.env.IsInInstance = nil
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+end)
+
+test("an accepted write with an unreadable readback is still restored", function()
+    local ctx = Context()
+    local name = "nameplateShowOnlyNameForFriendlyPlayerUnits"
+    ctx.addon.SetOption("instanceMode", "names")
+    local api = ctx.env.C_CVar
+    local get, set, hideNext = api.GetCVar, api.SetCVar, false
+    api.SetCVar = function(key, value)
+        set(key, value)
+        if key == name then hideNext = true end
+        return true
+    end
+    api.GetCVar = function(key)
+        if key == name and hideNext then
+            hideNext = false
+            return SECRET
+        end
+        return get(key)
+    end
+    EnterZone(ctx, "party")
+    equal(ctx.cvars[name], "1")
+    local reloaded = Context(ctx)
+    EnterZone(reloaded, "party")
+    reloaded:command("off")
+    equal(reloaded.cvars[name], "0")
+end)
+
+test("an enforced setting unreadable in combat is enforced after combat", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    local name = "nameplateSimplifiedTypes"
+    ctx.combat = true
+    ctx.cvars[name] = SECRET
+    ctx:emit("CVAR_UPDATE", name, "7")
+    ctx.cvars[name] = "7"
+    ctx.combat = false
+    ctx:emit("PLAYER_REGEN_ENABLED")
+    equal(ctx.cvars[name], "0")
+end)
+
+test("a rejected first write leaves no restoration pending", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    local name = "nameplateShowOnlyNameForFriendlyPlayerUnits"
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx.failWrite = true
+    EnterZone(ctx, "party")
+    equal(ctx.env.SmartFriendlyNameplatesDB.originalCVars[name], nil)
+    ctx.failWrite = false
+    ctx.cvars[name] = SECRET
+    ctx:command("off")
+    equal(ctx.addon.GetHealthState(), "disabled")
+end)
+
+test("a rejected unreadable mode switch keeps the earlier confirmed write", function()
+    local ctx = Context()
+    local name = "nameplateShowOnlyNameForFriendlyPlayerUnits"
+    ctx.cvars[name] = "1"
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "names")
+    local api = ctx.env.C_CVar
+    local get, set = api.GetCVar, api.SetCVar
+    api.SetCVar = function(key, value)
+        if key ~= name then return set(key, value) end
+        api.GetCVar = function(k)
+            if k == name then return SECRET end
+            return get(k)
+        end
+        return false
+    end
+    EnterZone(ctx, "party")
+    api.GetCVar, api.SetCVar = get, set
+    ctx:command("off")
+    equal(ctx.cvars[name], "1")
+end)
+
+test("a rejected correction leaves the player's new selection alone on off", function()
+    local ctx = Context()
+    local name = "nameplateSimplifiedTypes"
+    ctx.cvars[name] = "15"
+    EnterZone(ctx, "none")
+    ctx.failWrite = true
+    ctx.cvars[name] = "7"
+    ctx:emit("CVAR_UPDATE", name, "7")
+    ctx.failWrite = false
+    ctx:command("off")
+    equal(ctx.cvars[name], "7")
+end)
+
+test("off skips a value restored by a hook after a rejected correction", function()
+    local ctx = Context()
+    local name = "nameplateSimplifiedTypes"
+    ctx.cvars[name] = "15"
+    EnterZone(ctx, "none")
+    local api = ctx.env.C_CVar
+    local set = api.SetCVar
+    api.SetCVar = function(key, value)
+        if key == name and value == "0" then
+            set(key, "15") -- A synchronous hook reapplies the player's preset.
+            return false
+        end
+        return set(key, value)
+    end
+    set(name, "7")
+    api.SetCVar = set
+    local writes = #ctx.writes
+    ctx:command("off")
+    for index = writes + 1, #ctx.writes do
+        assert(ctx.writes[index] ~= name, "off rewrote the hook's value")
+    end
+    equal(ctx.cvars[name], "15")
 end)
 
 print(string.format("%d/%d integration checks passed", passed, tests))

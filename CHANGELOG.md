@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Add a **Dungeons and raids** setting for friendly nameplates protected by the
+  game. Keep health bars (default), switch the game's names-only option on
+  while inside and off when leaving, with native class colours when
+  class-coloured names are enabled, or leave the game's names-only and class
+  colour options to the player. In that last mode, changes made in a dungeon
+  or raid are no longer reverted at the next loading screen.
+- Apply the mode on world entry and when the instance state changes, defer it
+  in combat, and restore the original settings when filtering is disabled,
+  including inside an instance. Show the mode in status and reports.
+
 ## 0.2.5
 
 - Add a name-only height slider from −30 to +30 with the original position at 0.

@@ -31,18 +31,23 @@ local DEFAULTS = {
     subtitleGreen = 0.85,
     subtitleBlue = 0.7,
     subtitleBrackets = true,
+    instanceMode = "bars",
 }
 addon.DEFAULTS = DEFAULTS
 local RANGES = { nameSize = { 8, 32 }, nameOffset = { -30, 30 }, levelSize = { 8, 32 },
     subtitleSize = { 8, 24 }, subtitleOffset = { 0, 12 },
     subtitleRed = { 0, 1 }, subtitleGreen = { 0, 1 }, subtitleBlue = { 0, 1 } }
+local CHOICES = { instanceMode = { bars = true, names = true, game = true } }
+addon.INSTANCE_MODES = { "bars", "names", "game" }
 local SELECTION_RULES = { { "showTarget", "target" }, { "showFocus", "focus" }, { "showMouseover", "mouseover" } }
 local PREFIX = "|cff66ccffSmart Friendly Nameplates:|r "
 local INTERVAL = 0.20
+-- `instance` is the value used by the names-only mode for protected dungeon
+-- and raid nameplates, where only the game's own settings still apply.
 local CVARS = {
     { name = "nameplateShowFriendlyPlayers", value = "1" },
-    { name = "nameplateShowOnlyNameForFriendlyPlayerUnits", value = "0" },
-    { name = "nameplateUseClassColorForFriendlyPlayerUnitNames", value = "0", option = "classColorsOnly" },
+    { name = "nameplateShowOnlyNameForFriendlyPlayerUnits", value = "0", instance = "1" },
+    { name = "nameplateUseClassColorForFriendlyPlayerUnitNames", value = "0", option = "classColorsOnly", instance = "1" },
     { name = "nameplateShowFriendlyPlayerMinions", value = "1", option = "includeMinions" },
     { name = "nameplateShowFriendlyNpcs", value = "1", option = "includeNPCs" },
     { name = "nameplateSimplifiedTypes", value = "0", enforce = true },
@@ -75,6 +80,7 @@ local distanceAttempts = {}
 local DISTANCE_CVARS = { "nameplateMaxDistance", "nameplatePlayerMaxDistance" }
 addon.DISTANCE_CVARS = DISTANCE_CVARS
 local cvarProblems = {}
+local inProtectedInstance = false
 local groupSnapshot, groupTokens, groupTokenSet, groupTokenKey
 local metricsEnabled = false
 local metrics = {}
@@ -915,12 +921,15 @@ local function GetValue(name)
     return Read(C_CVar.GetCVar, name)
 end
 
+-- Returns true once the value is confirmed. Otherwise also returns whether
+-- the client accepted the request and the value read back, if readable.
 local function WriteValue(name, value)
     local ok, result = pcall(C_CVar.SetCVar, name, value)
-    local actual = GetValue(name)
-    if not ok or result == false or actual ~= value then
+    local actual, readable = GetValue(name)
+    local accepted = ok and result ~= false
+    if not accepted or actual ~= value then
         Warn(name, string.format(L.ERROR_SET_CVAR, name))
-        return false
+        return false, accepted, readable and actual or nil
     end
     return true
 end
@@ -1019,6 +1028,39 @@ function addon.RestoreDistanceCVars()
     RefreshOptions()
 end
 
+-- Friendly nameplates in dungeons and raids are forbidden frames: the addon
+-- cannot filter them, but the game's names-only setting still applies.
+-- Returns nil when the answer is unavailable or protected.
+local function ReadProtectedInstance()
+    if type(IsInInstance) ~= "function" then return end
+    local ok, _, kind = pcall(IsInInstance)
+    if not ok or (issecretvalue and issecretvalue(kind)) or type(kind) ~= "string" then return end
+    return kind == "party" or kind == "raid"
+end
+
+local function UpdateInstanceState()
+    local protected = ReadProtectedInstance()
+    -- An unknown answer keeps the last confirmed state, so a failed lookup
+    -- inside a dungeon never switches the mode back.
+    if protected == nil or protected == inProtectedInstance then return false end
+    inProtectedInstance = protected
+    return true
+end
+
+function addon.InProtectedInstance() return inProtectedInstance end
+
+-- The value this addon currently requires, or nil when the setting is left to
+-- the player: filtering or the related option is off, or the dungeon and raid
+-- mode keeps the player's own game settings.
+local function DesiredValue(setting)
+    if not db or not db.enabled or (setting.option and not db[setting.option]) then return end
+    if setting.instance and inProtectedInstance then
+        if db.instanceMode == "game" then return end
+        if db.instanceMode == "names" then return setting.instance end
+    end
+    return setting.value
+end
+
 -- Keep originals across /reload. /sfn off restores only settings still at the
 -- value we applied, so later manual changes are respected. Never write in combat.
 local function ApplyCVars()
@@ -1028,14 +1070,17 @@ local function ApplyCVars()
         pendingCVars = false
         for _, setting in ipairs(CVARS) do
             local current, known = GetValue(setting.name)
-            local wanted = db.enabled and (not setting.option or db[setting.option])
+            local desired = DesiredValue(setting)
             local saved = characterDB.originalCVars[setting.name]
             if known and current ~= nil then
-                if wanted and current ~= setting.value then pendingCVars = true
-                elseif not wanted and saved then
+                if desired and current ~= desired then pendingCVars = true
+                elseif not desired and saved then
                     if current == saved.applied and current ~= saved.before then pendingCVars = true
                     else characterDB.originalCVars[setting.name] = nil end
                 end
+            elseif desired or saved then
+                -- Unreadable now: check again, and diagnose if needed, after combat.
+                pendingCVars = true
             end
         end
         RefreshOptions()
@@ -1049,16 +1094,32 @@ local function ApplyCVars()
         -- Restoration state belongs to this character's game settings, never
         -- to the shared preference profile or to the currently selected mode.
         local saved = characterDB.originalCVars[name]
-        local wanted = db.enabled and (not setting.option or db[setting.option])
+        local desired = DesiredValue(setting)
         cvarProblems[name] = nil
         if known and current ~= nil then
-            if wanted then
-                if current ~= setting.value then
+            if desired then
+                if current ~= desired then
                     if not saved then
-                        saved = { before = current, applied = setting.value }
+                        saved = { before = current }
                         characterDB.originalCVars[name] = saved
                     end
-                    if not WriteValue(name, setting.value) then pendingCVars = true; cvarProblems[name] = "error" end
+                    -- The required value can change with the dungeon and raid
+                    -- mode. Restoration compares against the value the addon
+                    -- last left in place, which a rejected write does not change.
+                    local written, accepted, actual = WriteValue(name, desired)
+                    if written then saved.applied = desired
+                    else
+                        pendingCVars = true
+                        cvarProblems[name] = "error"
+                        if actual == nil then
+                            -- Accepted but unconfirmed: it may have landed.
+                            if accepted then saved.applied = desired end
+                        elseif accepted and actual ~= current then
+                            saved.applied = actual -- Changed, though not as requested.
+                        end
+                        -- A first write that changed nothing leaves nothing to restore.
+                        if saved.applied == nil then characterDB.originalCVars[name] = nil end
+                    end
                 end
             elseif saved then
                 if current == saved.applied and not WriteValue(name, saved.before) then
@@ -1068,7 +1129,7 @@ local function ApplyCVars()
                     characterDB.originalCVars[name] = nil
                 end
             end
-        elseif wanted then
+        elseif desired then
             cvarProblems[name] = "unavailable"
             Warn(name, string.format(L.ERROR_CVAR_UNAVAILABLE, name))
         elseif saved then
@@ -1082,8 +1143,9 @@ end
 
 local function FillDefaults(profile)
     for key, value in pairs(DEFAULTS) do
-        local candidate, range = profile[key], RANGES[key]
-        if type(candidate) ~= type(value) or (range and (candidate ~= candidate or candidate < range[1] or candidate > range[2])) then
+        local candidate, range, choices = profile[key], RANGES[key], CHOICES[key]
+        if type(candidate) ~= type(value) or (range and (candidate ~= candidate or candidate < range[1] or candidate > range[2]))
+            or (choices and not choices[candidate]) then
             profile[key] = value
         end
     end
@@ -1147,6 +1209,7 @@ local function SetOption(key, value)
     if type(value) ~= type(DEFAULTS[key]) then return end
     local range = RANGES[key]
     if range and (value ~= value or value < range[1] or value > range[2]) then return end
+    if CHOICES[key] and not CHOICES[key][value] then return end
     db[key] = value
     if key == "includeNPCs" or key == "showNPCTitle" or key == "includeMinions" or key == "showMinionTitle" then
         for _, record in pairs(plates) do record.unitTitle, record.nextTitleRead = nil, nil end
@@ -1183,13 +1246,13 @@ function addon.GetHealthState()
     if not db then return "unavailable", {} end
     local issues, state = {}, nil
     for _, setting in ipairs(CVARS) do
-        local wanted = db.enabled and (not setting.option or db[setting.option])
+        local desired = DesiredValue(setting)
         local saved = characterDB.originalCVars[setting.name]
         local actual, known = GetValue(setting.name)
-        local expected = wanted and setting.value or (saved and saved.before)
+        local expected = desired or (saved and saved.before)
         -- When releasing ownership, an unrelated manual value is respected.
-        local restoring = not wanted and saved and (not known or actual == nil or actual == saved.applied)
-        if wanted or restoring then
+        local restoring = not desired and saved and (not known or actual == nil or actual == saved.applied)
+        if desired or restoring then
             local kind
             if not known or actual == nil then kind = "unavailable"
             elseif actual ~= expected then
@@ -1297,6 +1360,8 @@ local function Status(emit)
     emit(string.format(L.STATUS_NAME_SIZE, db.customNameSize and L.VALUE_YES or L.VALUE_NO, db.nameSize))
     emit(string.format(L.STATUS_SUBTITLE, db.subtitleSize, db.subtitleOffset,
         db.subtitleRed, db.subtitleGreen, db.subtitleBlue, db.subtitleBrackets and L.VALUE_YES or L.VALUE_NO))
+    emit(string.format(L.STATUS_INSTANCE, L["UI_INSTANCE_" .. db.instanceMode:upper()],
+        inProtectedInstance and L.VALUE_YES or L.VALUE_NO))
     for _, setting in ipairs(CVARS) do
         local value = GetValue(setting.name)
         emit(string.format(L.STATUS_CVAR, setting.name, tostring(value or L.VALUE_UNAVAILABLE)))
@@ -1445,8 +1510,14 @@ driver:SetScript("OnEvent", function(_, event, unit)
     elseif event == "PLAYER_ENTERING_WORLD" then
         addon.RegisterOptions()
         InstallNameHook()
+        UpdateInstanceState()
         ApplyCVars()
         ScanPlates()
+    elseif event == "ZONE_CHANGED_NEW_AREA" then
+        -- Entering an instance normally shows a loading screen. Reapply only
+        -- when the protected-instance state changes, so ordinary zone changes
+        -- never force manually changed settings back.
+        if UpdateInstanceState() then ApplyCVars() end
     elseif event == "PLAYER_REGEN_ENABLED" then
         if pendingCVars then ApplyCVars() end
         UpdateAll()
@@ -1468,10 +1539,18 @@ driver:SetScript("OnEvent", function(_, event, unit)
             if setting.name:lower() == tostring(unit):lower() then
                 cvarProblems[setting.name] = nil
                 local value = GetValue(setting.name)
-                if db.enabled and (not setting.option or db[setting.option]) and value ~= setting.value then
-                    if setting.enforce and value ~= nil then
+                local desired = DesiredValue(setting)
+                local saved = characterDB.originalCVars[setting.name]
+                if not desired and saved and value ~= nil and value ~= saved.applied then
+                    -- Changed elsewhere while this setting is released: the new
+                    -- value supersedes any pending restoration.
+                    characterDB.originalCVars[setting.name] = nil
+                end
+                if desired and value ~= desired then
+                    if setting.enforce and (value ~= nil or InCombatLockdown()) then
                         -- Simplified plates hide names; keep this menu at None.
-                        -- ApplyCVars defers the protected change during combat.
+                        -- ApplyCVars defers the protected change during combat,
+                        -- and checks an unreadable value again afterwards.
                         ApplyCVars()
                         UpdateAll()
                     else
@@ -1543,7 +1622,7 @@ for _, event in ipairs({
     "FORBIDDEN_NAME_PLATE_UNIT_ADDED", "FORBIDDEN_NAME_PLATE_UNIT_REMOVED",
     "GROUP_ROSTER_UPDATE", "UNIT_FLAGS", "UNIT_FACTION", "PLAYER_TARGET_CHANGED",
     "UNIT_PET", "UNIT_NAME_UPDATE", "PLAYER_GUILD_UPDATE",
-    "CVAR_UPDATE", "PLAYER_FOCUS_CHANGED", "UPDATE_MOUSEOVER_UNIT",
+    "CVAR_UPDATE", "PLAYER_FOCUS_CHANGED", "UPDATE_MOUSEOVER_UNIT", "ZONE_CHANGED_NEW_AREA",
 }) do
     driver:RegisterEvent(event)
 end

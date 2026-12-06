@@ -4,6 +4,7 @@ local L = addon.L
 local TITLE = "Smart Friendly Nameplates"
 local panel, category, content, scroll, state, ruleSummary, metricsState
 local checks, rows = {}, {}
+local choices = {}
 local sliders = {}
 local distanceRows, restoreDistances = {}, nil
 local subtitleColor, colorPickerSession
@@ -85,6 +86,17 @@ local function Checkbox(key, title, description, callback, applies, dependency)
     row.frame:SetScript("OnClick", function() check:Click() end)
     RowHover(row, check)
     if key then checks[key] = check end
+    return check
+end
+
+-- One row per value of an exclusive preference, refreshed like radio buttons.
+local function Choice(key, value, title, description, applies, dependency)
+    local check = Checkbox(nil, title, description, function()
+        addon.SetOption(key, value)
+        -- Clicking the selected row toggles the button; always resync it.
+        addon.RefreshOptions()
+    end, applies, dependency)
+    choices[#choices + 1] = { check = check, key = key, value = value }
     return check
 end
 
@@ -303,6 +315,7 @@ function addon.RefreshOptions()
     end
     refreshing = true
     for key, check in pairs(checks) do check:SetChecked(options[key]) end
+    for _, choice in ipairs(choices) do choice.check:SetChecked(options[choice.key] == choice.value) end
     for _, row in ipairs(sliders) do
         row.slider:SetValue(options[row.key])
         local value = row.step < 1 and string.format("%.2f", options[row.key]) or tostring(options[row.key])
@@ -464,6 +477,14 @@ function addon.RegisterOptions()
         L.UI_TARGET_DESC)
     Checkbox("showFocus", L.UI_FOCUS, L.UI_FOCUS_DESC)
     Checkbox("showMouseover", L.UI_MOUSEOVER, L.UI_MOUSEOVER_DESC)
+    Section(L.UI_SECTION_INSTANCES)
+    Text("GameFontHighlightSmall", L.UI_INSTANCE_HELP)
+    local function Filtering(options) return options.enabled end
+    for _, mode in ipairs(addon.INSTANCE_MODES) do
+        local suffix = mode:upper()
+        Choice("instanceMode", mode, L["UI_INSTANCE_" .. suffix], L["UI_INSTANCE_" .. suffix .. "_DESC"],
+            Filtering, L.UI_REQUIRES_FILTERING)
+    end
     Section(L.UI_SECTION_MINIONS)
     Checkbox("includeMinions", L.UI_MINIONS,
         L.UI_MINIONS_DESC)

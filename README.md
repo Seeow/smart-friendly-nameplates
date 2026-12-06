@@ -43,7 +43,8 @@ game engine's native 3D overhead names.
 - No dependencies. Designed for the default Blizzard nameplates.
 - Friendly nameplates protected by the game, notably in dungeons and raids,
   remain under Blizzard's control. Per-player filtering and colouring cannot
-  be applied to those frames.
+  be applied to those frames. The **Dungeons and raids** setting chooses how
+  the game displays them: health bars, names only or your own game settings.
 - Other WoW clients and nameplate addons are not currently supported.
 - Addon text automatically follows the game's display language: English,
   French, German, Spanish (Spain and Latin America), Italian, Brazilian
@@ -98,6 +99,19 @@ it. The general Restore defaults button is at the top of the panel.
   or minion set as your focus. Off by default.
 - **Show health bar on mouseover**: keep a full bar while the pointer is over an
   eligible friendly player or minion. Off by default.
+- **Dungeons and raids**: the game protects friendly nameplates there, so the
+  visibility conditions above cannot apply. Choose how the game displays every
+  friendly player, including your group:
+  - **Health bars** (default): keep the game's names-only option off, as before.
+  - **Names only**: turn the game's names-only option on when you enter a
+    dungeon or raid and off again when you leave. With class colours for names
+    enabled, the game's native class colours are used there.
+  - **My game settings**: leave the game's names-only and class colour options
+    as you set them in the game options. Changes made in a dungeon or raid are
+    kept for the next one instead of being reverted at the next loading screen.
+
+  Level, guild, font size and height settings do not apply to protected
+  nameplates. Changes requested in combat wait until combat ends.
 - **Apply filtering to friendly player minions**: extend the same rules to pets,
   guardians and totems, without changing ordinary NPCs.
 - **Show title below name-only minions**: display the minion's localized title
@@ -138,7 +152,7 @@ it. The general Restore defaults button is at the top of the panel.
   affect the addon's guild, minion-title and NPC-title subtitles.
 - **Restore defaults**: enable filtering, group/combat conditions and class
   colours; disable minions, target/focus/mouseover rules, levels, guild and
-  NPC support.
+  NPC support. Dungeons and raids return to health bars.
   Minion titles default to off. NPC preferences default to names only with titles,
   with the NPC-target rule off.
   Disable custom name sizing and reset name and subtitle appearance too. Only
@@ -236,6 +250,12 @@ addon that is no longer loaded cannot restore game settings.
 While enabled, the addon turns friendly player nameplates on and the global
 name-only option off. Selective colouring also keeps the global **Use Class
 Color for Names** option off, applying colour directly to name-only text.
+In dungeons and raids (instance types `party` and `raid`), the **Dungeons and
+raids** setting decides instead: both options stay off with **Health bars**,
+are turned on with **Names only** (class colour only when selective colouring is
+enabled), or are left to the player with **My game settings**. The mode is
+applied on entering the world and when the instance state changes; ordinary
+zone changes do not reapply settings.
 Previous values are saved per character, including across `/reload`.
 The addon also sets **Options → Gameplay → Nameplates → Simplify Nameplates**
 to **None**, clearing all four categories while the filter is enabled. Simplified
@@ -413,6 +433,11 @@ verified in game, check:
    long report and a narrow or scaled interface.
 5. Town crowds, pets/guardians/totems, party/raid changes and protected nameplates
    in instances. Protected plates must remain under the game's control.
+6. Each **Dungeons and raids** mode on entering and leaving a dungeon and a raid,
+   including entry in combat, `/reload` and `/sfn off` inside, and a manual
+   game-option change with **My game settings**. Check whether delves, scenarios,
+   battlegrounds and arenas also protect friendly nameplates; the addon only
+   switches modes for dungeons and raids.
 
 For repeatable performance checks, use the same scene, options and observation
 duration. Enable counters, reset them, wait without changing the setup, and copy
