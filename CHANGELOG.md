@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Rebuild the options with the game's native settings pages: a general page
+  with profiles, then **Players**, **Friendly NPCs**, **Appearance** and
+  **Advanced**. Descriptions and prerequisites move into tooltips. Settings
+  that depend on a disabled option are greyed out and can no longer be changed
+  until it is enabled. The game's **Defaults** button now resets the open page
+  in the active profile; the profile-wide **Restore defaults** button stays on
+  the general page. The subtitle colour uses the game's colour swatch and the
+  dungeon and raid choice becomes a dropdown.
+
 ## 0.2.6
 
 - Add a **Dungeons and raids** setting for friendly nameplates protected by the

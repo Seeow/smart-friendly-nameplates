@@ -14,7 +14,7 @@ if ($directories.Count -ne 1 -or $directories[0].Name -cne $addonName) {
 if (@(Get-ChildItem -LiteralPath $addonRoot -Directory -Force).Count -ne 0) {
     throw 'The addon folder must be flat, without a nested wrapper or development folders.'
 }
-$expectedFiles = @("$addonName.toc", "$addonName.lua", 'Options.lua', 'Localization.lua', 'LocalesEurope.lua', 'LocalesAsia.lua', 'DiagnosticsLocalization.lua', 'OptionsLocalization.lua', 'README.md', 'LICENSE')
+$expectedFiles = @("$addonName.toc", "$addonName.lua", 'Options.lua', 'OptionsTemplates.xml', 'Localization.lua', 'LocalesEurope.lua', 'LocalesAsia.lua', 'DiagnosticsLocalization.lua', 'OptionsLocalization.lua', 'README.md', 'LICENSE')
 foreach ($name in $expectedFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $addonRoot $name) -PathType Leaf)) {
         throw "Missing package file: $addonName/$name"
@@ -23,6 +23,13 @@ foreach ($name in $expectedFiles) {
 foreach ($file in Get-ChildItem -LiteralPath $addonRoot -File -Force) {
     if ($file.Name -cnotin $expectedFiles) {
         throw "Unexpected package file: $($file.Name)"
+    }
+}
+foreach ($file in Get-ChildItem -LiteralPath $addonRoot -Filter '*.xml' -File) {
+    try {
+        [xml](Get-Content -LiteralPath $file.FullName -Raw) | Out-Null
+    } catch {
+        throw "Malformed XML: $($file.Name). $($_.Exception.Message)"
     }
 }
 $toc = Get-Content -LiteralPath (Join-Path $addonRoot "$addonName.toc") -Raw

@@ -23,4 +23,5 @@ LocalesAsia.lua
 DiagnosticsLocalization.lua
 OptionsLocalization.lua
 SmartFriendlyNameplates.lua
+OptionsTemplates.xml
 Options.lua

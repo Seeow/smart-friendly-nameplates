@@ -1475,6 +1475,7 @@ SlashCmdList.SMARTFRIENDLYNAMEPLATES = function(input)
     elseif command == "metrics" then
         if argument == "on" or argument == "off" then addon.SetMetricsEnabled(argument == "on")
         elseif argument == "reset" then addon.ResetMetrics() end
+        RefreshOptions()
         Status()
     elseif command == "debug" then
         DebugTarget()
