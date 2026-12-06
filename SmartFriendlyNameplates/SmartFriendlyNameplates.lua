@@ -1029,7 +1029,7 @@ end
 -- cannot filter them, but the game's names-only setting still applies.
 -- Returns nil when the answer is unavailable or protected.
 local function ReadProtectedInstance()
-    if type(IsInInstance) ~= "function" then return false end
+    if type(IsInInstance) ~= "function" then return end
     local ok, _, kind = pcall(IsInInstance)
     if not ok or (issecretvalue and issecretvalue(kind)) or type(kind) ~= "string" then return end
     return kind == "party" or kind == "raid"
@@ -1101,10 +1101,21 @@ local function ApplyCVars()
                         characterDB.originalCVars[name] = saved
                     end
                     -- The required value can change with the dungeon and raid
-                    -- mode. Restoration compares against the latest accepted
-                    -- write; a rejected one keeps the previous reference.
+                    -- mode. Restoration compares against the value the addon
+                    -- last left in place, which a rejected write does not change.
                     if WriteValue(name, desired) then saved.applied = desired
-                    else pendingCVars = true; cvarProblems[name] = "error" end
+                    else
+                        pendingCVars = true
+                        cvarProblems[name] = "error"
+                        local actual, readable = GetValue(name)
+                        if not readable or actual == nil then
+                            saved.applied = desired -- Unconfirmed: it may have landed.
+                        elseif actual == saved.before then
+                            characterDB.originalCVars[name] = nil -- Nothing to restore.
+                        else
+                            saved.applied = actual
+                        end
+                    end
                 end
             elseif saved then
                 if current == saved.applied and not WriteValue(name, saved.before) then
@@ -1532,9 +1543,10 @@ driver:SetScript("OnEvent", function(_, event, unit)
                     characterDB.originalCVars[setting.name] = nil
                 end
                 if desired and value ~= desired then
-                    if setting.enforce and value ~= nil then
+                    if setting.enforce and (value ~= nil or InCombatLockdown()) then
                         -- Simplified plates hide names; keep this menu at None.
-                        -- ApplyCVars defers the protected change during combat.
+                        -- ApplyCVars defers the protected change during combat,
+                        -- and checks an unreadable value again afterwards.
                         ApplyCVars()
                         UpdateAll()
                     else

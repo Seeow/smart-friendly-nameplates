@@ -4746,5 +4746,68 @@ test("manual changes retire a pending restoration", function()
     equal(ctx.addon.GetHealthState(), "ready")
 end)
 
+test("a missing instance API keeps the last confirmed dungeon state", function()
+    local ctx = Context()
+    ctx.addon.SetOption("instanceMode", "game")
+    EnterZone(ctx, "party")
+    ctx.env.C_CVar.SetCVar("nameplateShowOnlyNameForFriendlyPlayerUnits", "1")
+    ctx.env.IsInInstance = nil
+    ctx:emit("ZONE_CHANGED_NEW_AREA")
+    equal(ctx.cvars.nameplateShowOnlyNameForFriendlyPlayerUnits, "1")
+end)
+
+test("an accepted write with an unreadable readback is still restored", function()
+    local ctx = Context()
+    local name = "nameplateShowOnlyNameForFriendlyPlayerUnits"
+    ctx.addon.SetOption("instanceMode", "names")
+    local api = ctx.env.C_CVar
+    local get, set, hideNext = api.GetCVar, api.SetCVar, false
+    api.SetCVar = function(key, value)
+        set(key, value)
+        if key == name then hideNext = true end
+        return true
+    end
+    api.GetCVar = function(key)
+        if key == name and hideNext then
+            hideNext = false
+            return SECRET
+        end
+        return get(key)
+    end
+    EnterZone(ctx, "party")
+    equal(ctx.cvars[name], "1")
+    local reloaded = Context(ctx)
+    EnterZone(reloaded, "party")
+    reloaded:command("off")
+    equal(reloaded.cvars[name], "0")
+end)
+
+test("an enforced setting unreadable in combat is enforced after combat", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    local name = "nameplateSimplifiedTypes"
+    ctx.combat = true
+    ctx.cvars[name] = SECRET
+    ctx:emit("CVAR_UPDATE", name, "7")
+    ctx.cvars[name] = "7"
+    ctx.combat = false
+    ctx:emit("PLAYER_REGEN_ENABLED")
+    equal(ctx.cvars[name], "0")
+end)
+
+test("a rejected first write leaves no restoration pending", function()
+    local ctx = Context()
+    EnterZone(ctx, "none")
+    local name = "nameplateShowOnlyNameForFriendlyPlayerUnits"
+    ctx.addon.SetOption("instanceMode", "names")
+    ctx.failWrite = true
+    EnterZone(ctx, "party")
+    equal(ctx.env.SmartFriendlyNameplatesDB.originalCVars[name], nil)
+    ctx.failWrite = false
+    ctx.cvars[name] = SECRET
+    ctx:command("off")
+    equal(ctx.addon.GetHealthState(), "disabled")
+end)
+
 print(string.format("%d/%d integration checks passed", passed, tests))
 if passed ~= tests then os.exit(1) end
