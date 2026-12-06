@@ -2023,6 +2023,11 @@ test("options register once as native pages under Add-ons without applying game 
     end
     equal(table.concat(pages, " | "), table.concat({ "Smart Friendly Nameplates", L.UI_PAGE_PLAYERS,
         L.UI_SECTION_NPCS, L.UI_PAGE_APPEARANCE, L.UI_PAGE_ADVANCED }, " | "))
+    -- Subtitle sources sit with their unit type; Appearance styles them.
+    equal(ctx:widget(L.UI_GUILD).category.name, L.UI_PAGE_PLAYERS)
+    equal(ctx:widget(L.UI_MINION_TITLE).category.name, L.UI_PAGE_PLAYERS)
+    equal(ctx:widget(L.UI_NPC_TITLE).category.name, L.UI_SECTION_NPCS)
+    equal(ctx:widget(L.UI_SUBTITLE_BRACKETS).category.name, L.UI_PAGE_APPEARANCE)
     equal(ctx:widget(FILTER):GetChecked(), true)
     equal(ctx:widget(COLOURS):GetChecked(), true)
     equal(#ctx.writes, 0)

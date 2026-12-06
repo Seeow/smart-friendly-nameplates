@@ -485,6 +485,8 @@ local function PlayersPage(page, layout)
     Checkbox(page, "showTarget", L.UI_TARGET, L.UI_TARGET_DESC)
     Checkbox(page, "showFocus", L.UI_FOCUS, L.UI_FOCUS_DESC)
     Checkbox(page, "showMouseover", L.UI_MOUSEOVER, L.UI_MOUSEOVER_DESC)
+    -- Each unit type keeps its subtitle source; Appearance styles them all.
+    Checkbox(page, "showGuild", L.UI_GUILD, L.UI_GUILD_DESC)
 
     Header(layout, L.UI_SECTION_INSTANCES)
     local setting = Register(page, "instanceMode", Settings.VarType.String, L.UI_INSTANCE_MODE,
@@ -516,7 +518,6 @@ local function AppearancePage(page, layout)
     Slider(page, "levelSize", L.UI_LEVEL_SIZE, 8, 32, L.UI_SHOW_LEVEL_DESC, REQUIRES.levels, levels)
 
     Header(layout, L.UI_SECTION_SUBTITLES, L.UI_SUBTITLES_HELP)
-    Checkbox(page, "showGuild", L.UI_GUILD, L.UI_GUILD_DESC)
     Checkbox(page, "subtitleBrackets", L.UI_SUBTITLE_BRACKETS, L.UI_SUBTITLE_BRACKETS_DESC, REQUIRES.subtitles)
     Slider(page, "subtitleSize", L.UI_SUBTITLE_SIZE, 8, 24, L.UI_SUBTITLES_HELP, REQUIRES.subtitles)
     Slider(page, "subtitleOffset", L.UI_SUBTITLE_OFFSET, 0, 12, L.UI_SUBTITLES_HELP, REQUIRES.subtitles)

@@ -84,9 +84,11 @@ The options use the game's own settings pages, controls and tooltips:
 - **Smart Friendly Nameplates** (general): setup state, a summary of the
   player conditions that currently keep bars visible, the master switch and
   profiles, with the profile-wide **Restore defaults** button.
-- **Players**: visibility rules, dungeons and raids, and player minions.
+- **Players**: visibility rules, guild display, dungeons and raids, and player
+  minions.
 - **Friendly NPCs**: friendly NPC support and their name-only display.
-- **Appearance**: names without health bars, levels and subtitles.
+- **Appearance**: names without health bars, levels and the appearance of
+  guild and title subtitles.
 - **Advanced**: experimental nameplate distance, diagnostics and counters.
 
 Hover a setting for its description. A greyed-out setting depends on another
