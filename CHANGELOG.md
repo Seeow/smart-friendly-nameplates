@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.0
+
 - Rebuild the options with the game's native settings pages: a general page
   with profiles, then **Players**, **Friendly NPCs**, **Appearance** and
   **Advanced**. Descriptions and prerequisites move into tooltips. Settings
@@ -9,7 +11,8 @@
   until it is enabled. The game's **Defaults** button now resets the open page
   in the active profile; the profile-wide **Restore defaults** button stays on
   the general page. The subtitle colour uses the game's colour swatch and the
-  dungeon and raid choice becomes a dropdown.
+  dungeon and raid choice becomes a dropdown. The guild option joins the other
+  player settings; the Appearance page styles guild and title subtitles.
 
 ## 0.2.6
 

@@ -45,6 +45,7 @@ SmartFriendlyNameplates/
   SmartFriendlyNameplates.toc
   SmartFriendlyNameplates.lua
   Options.lua
+  OptionsTemplates.xml
   Localization.lua
   LocalesEurope.lua
   LocalesAsia.lua
