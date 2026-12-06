@@ -23,6 +23,14 @@ Follow [docs/RELEASING.md](docs/RELEASING.md) for the full workflow.
   any user-requested review of the comment and keep the issue open while the
   comment is awaiting approval or publication.
 
+## Checks
+
+Run `./scripts/test.ps1` before committing. It runs the same checks as CI:
+Lua 5.1 syntax for every addon file, then `tests/test_addon.lua`. Native
+`lua5.1` and `luac5.1` are used when installed; otherwise the script runs the
+reference Lua 5.1 through the Python package `lupa` in the ignored
+`.tools/lua51-venv`. `-SyntaxOnly` skips the integration suite.
+
 ## Required Local Installation
 
 The user requests that the addon in their game be updated after every change.
