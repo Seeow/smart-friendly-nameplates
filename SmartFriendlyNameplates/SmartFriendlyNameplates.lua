@@ -921,12 +921,15 @@ local function GetValue(name)
     return Read(C_CVar.GetCVar, name)
 end
 
+-- Returns true once the value is confirmed. Otherwise also returns whether
+-- the client accepted the request and the value read back, if readable.
 local function WriteValue(name, value)
     local ok, result = pcall(C_CVar.SetCVar, name, value)
-    local actual = GetValue(name)
-    if not ok or result == false or actual ~= value then
+    local actual, readable = GetValue(name)
+    local accepted = ok and result ~= false
+    if not accepted or actual ~= value then
         Warn(name, string.format(L.ERROR_SET_CVAR, name))
-        return false
+        return false, accepted, readable and actual or nil
     end
     return true
 end
@@ -1103,18 +1106,19 @@ local function ApplyCVars()
                     -- The required value can change with the dungeon and raid
                     -- mode. Restoration compares against the value the addon
                     -- last left in place, which a rejected write does not change.
-                    if WriteValue(name, desired) then saved.applied = desired
+                    local written, accepted, actual = WriteValue(name, desired)
+                    if written then saved.applied = desired
                     else
                         pendingCVars = true
                         cvarProblems[name] = "error"
-                        local actual, readable = GetValue(name)
-                        if not readable or actual == nil then
-                            saved.applied = desired -- Unconfirmed: it may have landed.
-                        elseif actual == saved.before then
-                            characterDB.originalCVars[name] = nil -- Nothing to restore.
-                        else
-                            saved.applied = actual
+                        if actual == nil then
+                            -- Accepted but unconfirmed: it may have landed.
+                            if accepted then saved.applied = desired end
+                        elseif actual ~= current then
+                            saved.applied = actual -- Changed, though not as requested.
                         end
+                        -- A first write that changed nothing leaves nothing to restore.
+                        if saved.applied == nil then characterDB.originalCVars[name] = nil end
                     end
                 end
             elseif saved then

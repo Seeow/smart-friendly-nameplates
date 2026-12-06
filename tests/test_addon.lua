@@ -4809,5 +4809,40 @@ test("a rejected first write leaves no restoration pending", function()
     equal(ctx.addon.GetHealthState(), "disabled")
 end)
 
+test("a rejected unreadable mode switch keeps the earlier confirmed write", function()
+    local ctx = Context()
+    local name = "nameplateShowOnlyNameForFriendlyPlayerUnits"
+    ctx.cvars[name] = "1"
+    EnterZone(ctx, "none")
+    ctx.addon.SetOption("instanceMode", "names")
+    local api = ctx.env.C_CVar
+    local get, set = api.GetCVar, api.SetCVar
+    api.SetCVar = function(key, value)
+        if key ~= name then return set(key, value) end
+        api.GetCVar = function(k)
+            if k == name then return SECRET end
+            return get(k)
+        end
+        return false
+    end
+    EnterZone(ctx, "party")
+    api.GetCVar, api.SetCVar = get, set
+    ctx:command("off")
+    equal(ctx.cvars[name], "1")
+end)
+
+test("a rejected correction leaves the player's new selection alone on off", function()
+    local ctx = Context()
+    local name = "nameplateSimplifiedTypes"
+    ctx.cvars[name] = "15"
+    EnterZone(ctx, "none")
+    ctx.failWrite = true
+    ctx.cvars[name] = "7"
+    ctx:emit("CVAR_UPDATE", name, "7")
+    ctx.failWrite = false
+    ctx:command("off")
+    equal(ctx.cvars[name], "7")
+end)
+
 print(string.format("%d/%d integration checks passed", passed, tests))
 if passed ~= tests then os.exit(1) end
