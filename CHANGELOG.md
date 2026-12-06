@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.6
+
 - Add a **Dungeons and raids** setting for friendly nameplates protected by the
   game. Keep health bars (default), switch the game's names-only option on
   while inside and off when leaving, with native class colours when
