@@ -4844,5 +4844,29 @@ test("a rejected correction leaves the player's new selection alone on off", fun
     equal(ctx.cvars[name], "7")
 end)
 
+test("off skips a value restored by a hook after a rejected correction", function()
+    local ctx = Context()
+    local name = "nameplateSimplifiedTypes"
+    ctx.cvars[name] = "15"
+    EnterZone(ctx, "none")
+    local api = ctx.env.C_CVar
+    local set = api.SetCVar
+    api.SetCVar = function(key, value)
+        if key == name and value == "0" then
+            set(key, "15") -- A synchronous hook reapplies the player's preset.
+            return false
+        end
+        return set(key, value)
+    end
+    set(name, "7")
+    api.SetCVar = set
+    local writes = #ctx.writes
+    ctx:command("off")
+    for index = writes + 1, #ctx.writes do
+        assert(ctx.writes[index] ~= name, "off rewrote the hook's value")
+    end
+    equal(ctx.cvars[name], "15")
+end)
+
 print(string.format("%d/%d integration checks passed", passed, tests))
 if passed ~= tests then os.exit(1) end

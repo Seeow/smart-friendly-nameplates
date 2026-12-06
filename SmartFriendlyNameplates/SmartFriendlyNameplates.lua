@@ -1114,7 +1114,7 @@ local function ApplyCVars()
                         if actual == nil then
                             -- Accepted but unconfirmed: it may have landed.
                             if accepted then saved.applied = desired end
-                        elseif actual ~= current then
+                        elseif accepted and actual ~= current then
                             saved.applied = actual -- Changed, though not as requested.
                         end
                         -- A first write that changed nothing leaves nothing to restore.
